@@ -987,6 +987,9 @@ describe("registerBeforeCompactHook: budget-cut hook integration", () => {
       { reason: "overflow", willRetry: false, requestedBy: "overflow" },
       { reason: "manual", willRetry: false, requestedBy: "caller" },
       { reason: "extension", willRetry: false, requestedBy: "caller" },
+      // Host-initiated preflight: not a caller request, not a recovery. It must keep
+      // its own reason so the source-message floor and the auto-continue stay out.
+      { reason: "cache-expiry", willRetry: false, requestedBy: "host" },
     ];
     for (const item of cases) {
       setConfig({ debug: false, overrideDefaultCompaction: true });

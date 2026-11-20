@@ -10,8 +10,13 @@ import type { Message } from "@earendil-works/pi-ai";
  *   reports distinctly from `manual`. Treat it as a caller-requested compaction:
  *   it is a deliberate request, not one of the two automatic recovery paths, so
  *   the source-message floor and the overflow fallback must not apply to it.
+ * - `cache-expiry`: pi core's opt-in preflight that compacts before submitting
+ *   when the prompt cache has expired and the context is large. It is
+ *   host-initiated (not caller-requested) and neither a threshold compaction nor
+ *   a recovery, so the source-message floor does not apply and nothing must
+ *   schedule a continuation for it.
  */
-export type CompactionReason = "manual" | "threshold" | "overflow" | "extension";
+export type CompactionReason = "manual" | "threshold" | "overflow" | "extension" | "cache-expiry";
 
 export interface FileOps {
   readFiles?: string[];

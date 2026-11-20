@@ -135,7 +135,7 @@ export const formatCompactionStats = (stats: CompactionStats): string => {
   return `pi-vcc: kept ${stats.keptUserTurns}/${stats.totalUserTurns} turns, ~${formatTokens(stats.keptTokensEst)} tok (${notes.join(", ")}).`;
 };
 
-const KNOWN_COMPACTION_REASONS: readonly CompactionReason[] = ["manual", "threshold", "overflow", "extension"];
+const KNOWN_COMPACTION_REASONS: readonly CompactionReason[] = ["manual", "threshold", "overflow", "extension", "cache-expiry"];
 
 const isCompactionReason = (value: unknown): value is CompactionReason =>
   typeof value === "string" && (KNOWN_COMPACTION_REASONS as readonly string[]).includes(value);
@@ -729,11 +729,14 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
         // The event has no extension/command identity, so caller is the most specific provenance available.
         requestedBy: reason === "threshold"
           ? (willRetry ? "host-recovery" : "host")
-          : reason === "overflow"
-            ? "overflow"
-            : reason === "manual" || reason === "extension"
-              ? "caller"
-              : "unknown",
+          : reason === "cache-expiry"
+            // Host-initiated preflight, not a caller request and not a recovery.
+            ? "host"
+            : reason === "overflow"
+              ? "overflow"
+              : reason === "manual" || reason === "extension"
+                ? "caller"
+                : "unknown",
         firstCostTierBoundary: resolvedLimits.limits?.firstCostTierBoundary ?? null,
         triggerTokens: resolvedLimits.limits?.triggerTokens ?? null,
         triggerFraction: resolvedLimits.limits?.triggerFraction ?? null,
