@@ -19,6 +19,10 @@ afterEach(() => {
 });
 
 describe("dynamic compaction limits", () => {
+  test("source-message floor safety defaults include retained-tail and hard-limit headroom bounds", () => {
+    expect(DEFAULT_SETTINGS.minSourceMessageFloorKeptTokens).toBe(20_000);
+    expect(DEFAULT_SETTINGS.minSourceMessageFloorHeadroomTokens).toBe(40_000);
+  });
   test("uses host limits only when the complete resolved contract is present", () => {
     const event = {
       effectiveContextWindow: 272000,

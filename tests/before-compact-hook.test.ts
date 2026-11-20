@@ -902,6 +902,17 @@ describe("registerBeforeCompactHook: budget-cut hook integration", () => {
       minimumSourceMessageCount: 10,
       tokensBefore: 156_671,
       triggerHeadroom: -6_671,
+      floorDecision: "cancelled_all_floor_guards_passed",
+      minSourceMessageFloorKeptTokens: 20_000,
+      hardLimit: 256_000,
+      headroomTokens: 99_329,
+      minSourceMessageFloorHeadroomTokens: 40_000,
+      cancellationConditions: {
+        sourceMessageCountBelowMinimum: true,
+        keptTailBelowThreshold: true,
+        hardLimitKnown: true,
+        hardLimitHeadroomSufficient: true,
+      },
       hostLimitsReason: null,
       hostLimitsFailedKey: null,
       capApplied: null,
@@ -916,10 +927,84 @@ describe("registerBeforeCompactHook: budget-cut hook integration", () => {
       tailBudgetUsed: 40_000,
       tailBudgetFraction: 25_000 / 170_000,
       limitsFromHost: true,
+      requestedBy: "host",
+      hardLimit: 256_000,
     });
   });
 
-  test("invalid host limits are visible in both diagnostics and skipped-compaction entries", () => {
+  test("the source-message floor does not cancel when the retained tail reaches its token threshold", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: true, minSourceMessageFloorKeptTokens: 1 });
+    const { pi, invokeBefore, appendedEntries } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const entries = [
+      msg("u1", "user", "first prompt"), msg("a1", "assistant", "first answer"),
+      msg("u2", "user", "x".repeat(32_000)), msg("a2", "assistant", "y".repeat(32_000)),
+    ];
+    const event = makeEvent(entries, `${PI_VCC_COMPACT_INSTRUCTION} keep:1`, {
+      reason: "threshold", willRetry: false,
+      effectiveContextWindow: 272_000, effectiveBudget: 272_000, firstCostTierBoundary: 272_000,
+      triggerTokens: 239_360, triggerFraction: 0.88, reserveTokens: 16_384, windowSource: "backend",
+    });
+    event.preparation.tokensBefore = 156_671;
+    const result = invokeBefore(event);
+    expect(result.cancel).toBeUndefined();
+    expect(result.compaction).toBeDefined();
+    expect(appendedEntries.find((entry) => entry.customType === "pi-vcc-compaction-skipped")).toBeUndefined();
+  });
+
+  test("the source-message floor does not cancel without configured hard-limit headroom", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: true });
+    const { pi, invokeBefore, appendedEntries } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const entries = [msg("u1", "user"), msg("a1", "assistant"), msg("u2", "user"), msg("a2", "assistant")];
+    const event = makeEvent(entries, undefined, {
+      reason: "threshold", willRetry: false,
+      effectiveContextWindow: 272_000, effectiveBudget: 272_000, firstCostTierBoundary: 272_000,
+      triggerTokens: 239_360, triggerFraction: 0.88, reserveTokens: 16_384, windowSource: "backend",
+    });
+    event.preparation.tokensBefore = 216_001;
+    const result = invokeBefore(event);
+    expect(result.cancel).toBeUndefined();
+    expect(result.compaction).toBeDefined();
+    expect(appendedEntries.find((entry) => entry.customType === "pi-vcc-compaction-skipped")).toBeUndefined();
+  });
+
+  test("the source-message floor fails safe and compacts when host hard limits are unknown", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: true });
+    const { pi, invokeBefore, appendedEntries } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const event = makeEvent([msg("u1", "user"), msg("a1", "assistant"), msg("u2", "user"), msg("a2", "assistant")], undefined, { reason: "threshold", willRetry: false });
+    const result = invokeBefore(event);
+    expect(result.cancel).toBeUndefined();
+    expect(result.compaction).toBeDefined();
+    expect(appendedEntries.find((entry) => entry.customType === "pi-vcc-compaction-skipped")).toBeUndefined();
+  });
+
+  test("compaction limits diagnostics name the available requester category", () => {
+    const cases = [
+      { reason: "threshold", willRetry: false, requestedBy: "host" },
+      { reason: "threshold", willRetry: true, requestedBy: "host-recovery" },
+      { reason: "overflow", willRetry: false, requestedBy: "overflow" },
+      { reason: "manual", willRetry: false, requestedBy: "caller" },
+      { reason: "extension", willRetry: false, requestedBy: "caller" },
+    ];
+    for (const item of cases) {
+      setConfig({ debug: false, overrideDefaultCompaction: true });
+      const { pi, invokeBefore, appendedEntries } = createMockPi();
+      registerBeforeCompactHook(pi);
+      const entries = Array.from({ length: 12 }, (_, i) => msg(`m${i}`, i % 2 === 0 ? "user" : "assistant", "work"));
+      invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, {
+        ...item,
+        effectiveContextWindow: 272_000, effectiveBudget: 272_000, firstCostTierBoundary: 272_000,
+        triggerTokens: 239_360, triggerFraction: 0.88, reserveTokens: 16_384, windowSource: "backend",
+      }));
+      expect(appendedEntries.find((entry) => entry.customType === "pi-vcc-compaction-limits")?.data).toMatchObject({
+        requestedBy: item.requestedBy,
+      });
+    }
+  });
+
+  test("invalid host limits are recorded and prevent a floor cancellation", () => {
     setConfig({ debug: false, overrideDefaultCompaction: true });
     const { pi, invokeBefore, appendedEntries } = createMockPi();
     registerBeforeCompactHook(pi);
@@ -937,7 +1022,9 @@ describe("registerBeforeCompactHook: budget-cut hook integration", () => {
       capApplied: "yes",
     });
     event.preparation.tokensBefore = 156_671;
-    expect(invokeBefore(event)).toEqual({ cancel: true });
+    const result = invokeBefore(event);
+    expect(result.cancel).toBeUndefined();
+    expect(result.compaction).toBeDefined();
     const limits = appendedEntries.find((entry) => entry.customType === "pi-vcc-compaction-limits");
     const skipped = appendedEntries.find((entry) => entry.customType === "pi-vcc-compaction-skipped");
     expect(limits?.data).toMatchObject({
@@ -946,13 +1033,10 @@ describe("registerBeforeCompactHook: budget-cut hook integration", () => {
       hostLimitsFailedKey: "effectiveBudget",
       capApplied: null,
       capMetadataInvalid: true,
+      requestedBy: "host",
+      hardLimit: null,
     });
-    expect(skipped?.data).toMatchObject({
-      hostLimitsReason: "invalid",
-      hostLimitsFailedKey: "effectiveBudget",
-      capApplied: null,
-      capMetadataInvalid: true,
-    });
+    expect(skipped).toBeUndefined();
   });
 
   test("host-provided tier-clamped limits are recorded and used without re-derivation", () => {
@@ -1032,11 +1116,19 @@ describe("registerBeforeCompactHook: budget-cut hook integration", () => {
     setConfig({ debug: false, overrideDefaultCompaction: true });
     const { pi, invokeBefore } = createMockPi();
     registerBeforeCompactHook(pi);
-    const shortEvent = makeEvent([msg("u1", "user"), msg("a1", "assistant")], undefined, { reason: "threshold", willRetry: false });
+    const shortEvent = makeEvent([msg("u1", "user"), msg("a1", "assistant")], undefined, {
+      reason: "threshold", willRetry: false,
+      effectiveContextWindow: 272_000, effectiveBudget: 272_000, firstCostTierBoundary: 272_000,
+      triggerTokens: 239_360, triggerFraction: 0.88, reserveTokens: 16_384, windowSource: "backend",
+    });
     expect(invokeBefore(shortEvent)).toEqual({ cancel: true });
 
     const entries = Array.from({ length: 20 }, (_, i) => msg(`m${i}`, i % 2 === 0 ? "user" : "assistant", "x".repeat(110_000)));
-    const secondEvent = makeEvent(entries, undefined, { reason: "threshold", willRetry: false });
+    const secondEvent = makeEvent(entries, undefined, {
+      reason: "threshold", willRetry: false,
+      effectiveContextWindow: 272_000, effectiveBudget: 272_000, firstCostTierBoundary: 272_000,
+      triggerTokens: 239_360, triggerFraction: 0.88, reserveTokens: 16_384, windowSource: "backend",
+    });
     secondEvent.preparation.tokensBefore = 156_671;
     const result = invokeBefore(secondEvent);
     expect(result.cancel).toBeUndefined();

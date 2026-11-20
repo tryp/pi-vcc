@@ -60,6 +60,10 @@ export interface PiVccSettings {
   continueAfterThresholdCompact: boolean;
   /** When true (default), continue after manual compaction when the turn ended in error. */
   continueAfterManualCompactionOnError: boolean;
+  /** Source-message floor only cancels when the retained tail is below this size. */
+  minSourceMessageFloorKeptTokens: number;
+  /** Minimum hard-limit headroom required before the source-message floor may cancel. */
+  minSourceMessageFloorHeadroomTokens: number;
   /** Write debug snapshot to /tmp/pi-vcc-debug.json on each compaction. */
   debug: boolean;
 }
@@ -80,6 +84,10 @@ export const DEFAULT_SETTINGS: PiVccSettings = {
   legacyTailTokens: 25_000,
   continueAfterThresholdCompact: true,
   continueAfterManualCompactionOnError: true,
+  minSourceMessageFloorKeptTokens: 20_000,
+  // Measured skip-to-next-compaction growth: p90 12,847, max 23,677 tokens;
+  // 40,000 leaves margin above the observed tail before deferring compaction.
+  minSourceMessageFloorHeadroomTokens: 40_000,
   debug: false,
 };
 
@@ -102,7 +110,7 @@ export function loadSettings(): PiVccSettings {
     console.warn(`[pi-vcc] Invalid ${key}=${JSON.stringify(value)}; using default ${DEFAULT_SETTINGS[key]}`);
     return DEFAULT_SETTINGS[key] as number;
   };
-  const readPositiveTokens = (key: "summaryReferenceBudgetTokens" | "summaryCeilingMaxTokens" | "legacyTailTokens" | "smartKeepTailLegacyMinTokens" | "oversizedTailFactor"): number => {
+  const readPositiveTokens = (key: "summaryReferenceBudgetTokens" | "summaryCeilingMaxTokens" | "legacyTailTokens" | "smartKeepTailLegacyMinTokens" | "oversizedTailFactor" | "minSourceMessageFloorKeptTokens" | "minSourceMessageFloorHeadroomTokens"): number => {
     const value = parsed[key];
     if (value === undefined) return DEFAULT_SETTINGS[key];
     if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
@@ -119,6 +127,8 @@ export function loadSettings(): PiVccSettings {
   settings.legacyTailTokens = readPositiveTokens("legacyTailTokens");
   settings.oversizedTailFactor = readPositiveTokens("oversizedTailFactor");
   settings.smartKeepTailLegacyMinTokens = readPositiveTokens("smartKeepTailLegacyMinTokens");
+  settings.minSourceMessageFloorKeptTokens = readPositiveTokens("minSourceMessageFloorKeptTokens");
+  settings.minSourceMessageFloorHeadroomTokens = readPositiveTokens("minSourceMessageFloorHeadroomTokens");
   const absoluteTailTokens = parsed.tailBudgetTokens;
   if (absoluteTailTokens === undefined || absoluteTailTokens === null) {
     settings.tailBudgetTokens = null;

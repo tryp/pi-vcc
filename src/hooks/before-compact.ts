@@ -725,6 +725,15 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       {
         effectiveContextWindow: resolvedLimits.limits?.effectiveContextWindow ?? null,
         effectiveBudget,
+        hardLimit: resolvedLimits.limits ? Math.max(0, resolvedLimits.limits.effectiveBudget - resolvedLimits.limits.reserveTokens) : null,
+        // The event has no extension/command identity, so caller is the most specific provenance available.
+        requestedBy: reason === "threshold"
+          ? (willRetry ? "host-recovery" : "host")
+          : reason === "overflow"
+            ? "overflow"
+            : reason === "manual" || reason === "extension"
+              ? "caller"
+              : "unknown",
         firstCostTierBoundary: resolvedLimits.limits?.firstCostTierBoundary ?? null,
         triggerTokens: resolvedLimits.limits?.triggerTokens ?? null,
         triggerFraction: resolvedLimits.limits?.triggerFraction ?? null,
@@ -797,36 +806,50 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       });
     }
 
-    // For threshold compactions, the measured 1–2 and 3–9 source-message
-    // buckets together make up 47.4% of events. Don't pay for a summary and
-    // prompt rewrite that covers fewer than 10 messages; cancellation lets the
-    // current turn finish. Pi core supplies the resolved triggerTokens for this
-    // model/request (including configured caps and price-tier limits) and records
-    // _lastPreSendCompactionLength only after messages are replaced, so canceling
-    // leaves the next submit eligible to retry. As the effective budget grows,
-    // the summarized prefix may reach 10 messages and the floor can self-heal into
-    // fewer, larger compactions rather than livelocking. Recovery
-    // has two entry paths: post-response overflow arrives as reason="overflow",
-    // while pre-send context-guard recovery arrives as reason="threshold" with
-    // willRetry=true. Never apply the floor to either recovery path: canceling the
-    // latter makes pi report failed context-guard recovery and kills the turn.
-    // Manual compactions still serve explicit needs; explicit keep:0 is honored.
+    // The source-message floor is only an optimization when the retained tail is
+    // trivial and there is measured headroom to the provider's usable hard limit.
+    // Measured skip-to-next-compaction growth had p90 12,847 and max 23,677 tokens;
+    // the 40k default leaves margin above that observed tail. Unknown limits fail
+    // safe by compacting. Recovery paths and caller-requested compactions never
+    // enter this gate, and explicit keep:0 remains honored.
+    const skippedKeptIdx = ownCut?.ok
+      ? ownCut.compactAll
+        ? -1
+        : (branchEntries as any[]).findIndex((e: any) => e.id === ownCut.firstKeptEntryId)
+      : -1;
+    const skippedKeptChars = !ownCut?.ok || skippedKeptIdx < 0
+      ? 0
+      : (branchEntries as any[]).slice(skippedKeptIdx).filter((e: any) => e.type === "message")
+          .reduce((sum: number, e: any) => sum + estimateMessageContentChars(e.message?.content), 0);
+    const keptTokensEst = estimateTokensFromChars(skippedKeptChars, tokenEstimate.charsPerToken);
+    const hardLimit = resolvedLimits.limits
+      ? Math.max(0, resolvedLimits.limits.effectiveBudget - resolvedLimits.limits.reserveTokens)
+      : null;
+    const headroomTokens = hardLimit === null ? null : hardLimit - preparation.tokensBefore;
+    const sourceMessageCountBelowMinimum = !!ownCut?.ok && ownCut.messages.length < MIN_COMPACTION_SOURCE_MESSAGES;
+    const keptTailBelowThreshold = keptTokensEst < settings.minSourceMessageFloorKeptTokens;
+    const hardLimitHeadroomSufficient = hardLimit !== null && headroomTokens !== null && headroomTokens > settings.minSourceMessageFloorHeadroomTokens;
     if (
-      ownCut.ok && reason === "threshold" && !willRetry && ownCut.messages.length < MIN_COMPACTION_SOURCE_MESSAGES &&
+      ownCut.ok && reason === "threshold" && !willRetry && sourceMessageCountBelowMinimum &&
+      keptTailBelowThreshold && hardLimitHeadroomSufficient &&
       !(keepUserTurnsExplicit && keepUserTurns === 0)
     ) {
-      const skippedKeptIdx = ownCut.compactAll
-        ? -1
-        : (branchEntries as any[]).findIndex((e: any) => e.id === ownCut.firstKeptEntryId);
-      const skippedKeptChars = skippedKeptIdx < 0
-        ? 0
-        : (branchEntries as any[]).slice(skippedKeptIdx).filter((e: any) => e.type === "message")
-            .reduce((sum: number, e: any) => sum + estimateMessageContentChars(e.message?.content), 0);
       const skipped = {
         reason: "source_message_floor",
+        floorDecision: "cancelled_all_floor_guards_passed",
         sourceMessageCount: ownCut.messages.length,
         minimumSourceMessageCount: MIN_COMPACTION_SOURCE_MESSAGES,
-        keptTokensEst: estimateTokensFromChars(skippedKeptChars, tokenEstimate.charsPerToken),
+        keptTokensEst,
+        minSourceMessageFloorKeptTokens: settings.minSourceMessageFloorKeptTokens,
+        hardLimit,
+        headroomTokens,
+        minSourceMessageFloorHeadroomTokens: settings.minSourceMessageFloorHeadroomTokens,
+        cancellationConditions: {
+          sourceMessageCountBelowMinimum,
+          keptTailBelowThreshold,
+          hardLimitKnown: hardLimit !== null,
+          hardLimitHeadroomSufficient,
+        },
         budgetCut: ownCut.budgetCut,
         tokensBefore: preparation.tokensBefore,
         triggerTokens: resolvedLimits.limits?.triggerTokens ?? null,
@@ -843,6 +866,12 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       appendDiagnostic(pi, "pi-vcc-compaction-skipped", skipped, {
         reason: skipped.reason,
         sourceMessageCount: skipped.sourceMessageCount,
+        keptTokensEst,
+        minSourceMessageFloorKeptTokens: settings.minSourceMessageFloorKeptTokens,
+        hardLimit,
+        headroomTokens,
+        minSourceMessageFloorHeadroomTokens: settings.minSourceMessageFloorHeadroomTokens,
+        cancellationConditions: skipped.cancellationConditions,
         limitsFromHost: resolvedLimits.fromHost,
         hostLimitsReason: resolvedLimits.reason,
       });
