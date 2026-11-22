@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync, utimesSync } from "fs";
+import { mkdtempSync, writeFileSync, rmSync, statSync, utimesSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { loadAllMessages } from "../src/core/load-messages";
@@ -119,4 +119,30 @@ describe("loadAllMessages", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+it("evicts by retained source bytes, not only by entry count", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vcc-cache-bytes-"));
+  const make = (name: string, lines: number) => {
+    const path = join(dir, name);
+    const body = Array.from({ length: lines }, (_, i) => JSON.stringify({ type: "message", message: { role: "user", content: "x".repeat(200), index: i } })).join("\n");
+    writeFileSync(path, `${body}\n`);
+    return path;
+  };
+  const a = make("a.jsonl", 40);
+  const b = make("b.jsonl", 40);
+  const c = make("c.jsonl", 40);
+  // Budget for two files but not three, derived from the real size so the test
+  // cannot drift when the fixture shape changes.
+  const oneFile = statSync(a).size;
+  expect(oneFile).toBeGreaterThan(1000);
+  const cache = new ParsedSessionCache(4, oneFile * 2 + Math.floor(oneFile / 2));
+  cache.load(a);
+  cache.load(b);
+  expect(cache.size).toBe(2);
+  cache.load(c);
+  // The entry bound alone would keep all three; the byte budget must not.
+  expect(cache.size).toBeLessThan(3);
+  expect(cache.retainedSourceBytes).toBeLessThanOrEqual(oneFile * 3);
+  rmSync(dir, { recursive: true, force: true });
 });
