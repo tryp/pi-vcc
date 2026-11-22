@@ -9,6 +9,42 @@ import { parseDrillDown, expandEntryFile } from "../core/drill-down";
 
 const DEFAULT_RECENT = 25;
 const PAGE_SIZE = 5;
+const RESULT_BYTE_BUDGET = 20 * 1024;
+const RESPONSE_BYTE_BUDGET = 48 * 1024;
+const MAX_EXPAND_INDICES = 20;
+
+const refinementGuidance =
+  'Refine with a narrower query, mode:"touched", or #N:path.';
+
+export const boundRecallText = (text: string, budget: number): string => {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).byteLength <= budget) return text;
+
+  const lines = text.split("\n");
+  let kept = "";
+  let keptBytes = 0;
+  for (const line of lines) {
+    const candidate = (kept ? `${kept}\n` : "") + line;
+    const candidateBytes = encoder.encode(candidate).byteLength;
+    if (candidateBytes + 256 > budget) break;
+    kept = candidate;
+    keptBytes = candidateBytes;
+  }
+  const makeNotice = (prefix: string) => {
+    const withheld = prefix ? text.slice(prefix.length) : text;
+    const retainedLines = prefix ? prefix.split("\n").length : 0;
+    const withheldLines = Math.max(1, lines.length - retainedLines);
+    return `\n[truncated: withheld ${Array.from(withheld).length} chars across ${withheldLines} lines; ${refinementGuidance}]`;
+  };
+  let notice = makeNotice(kept);
+  while (keptBytes + encoder.encode(notice).byteLength > budget && kept) {
+    const lastBreak = kept.lastIndexOf("\n");
+    kept = lastBreak < 0 ? "" : kept.slice(0, lastBreak);
+    keptBytes = encoder.encode(kept).byteLength;
+    notice = makeNotice(kept);
+  }
+  return kept + notice;
+};
 
 export const invalidExpandIndices = (requested: number[], available: Set<number>): number[] =>
   requested.filter((i) => !Number.isInteger(i) || !available.has(i));
@@ -30,7 +66,8 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
       "and anything dropped by compaction. Defaults to active lineage; use scope:'all' for other " +
       "conversation branches. Plain keywords or regex patterns work; results support paging and expand. " +
       "Use mode:'touched' to list files with entry indices, or #N:path to drill into file content " +
-      "(#N:path:full for all lines). Only the current session is searchable — earlier sessions are not.",
+      "(#N:path:full for all lines). Results are byte-bounded; refine with a narrower query, " +
+      "mode:'touched', or #N:path when truncated. Only the current session is searchable — earlier sessions are not.",
     promptSnippet:
       "vcc_recall: search session history before saying context is gone. Default scope is active lineage; " +
       "use scope:'all', mode:'touched', or #N:path for broader/file-specific recall.",
@@ -39,7 +76,7 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
         Type.String({ description: "What to recall, in plain keywords (e.g. 'redis cache decision'). Multi-word queries are ranked by relevance. A regex pattern also works." }),
       ),
       expand: Type.Optional(
-        Type.Array(Type.Number(), { description: "Entry indices to return full untruncated content for" }),
+        Type.Array(Type.Number(), { description: `Entry indices to expand (maximum ${MAX_EXPAND_INDICES}); results may be truncated to fit the byte budget` }),
       ),
       page: Type.Optional(
         Type.Number({ description: "Page number (1-based) for paginated search results. Default: 1." }),
@@ -120,8 +157,16 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
         };
       }
 
-      const expandSet = new Set(params.expand ?? []);
+      const expandIndices = params.expand ?? [];
+      const expandSet = new Set(expandIndices);
       const hasExpand = expandSet.size > 0;
+
+      if (expandIndices.length > MAX_EXPAND_INDICES) {
+        return {
+          content: [{ type: "text", text: `Too many expand indices: limit is ${MAX_EXPAND_INDICES}, requested ${expandIndices.length}.` }],
+          details: undefined,
+        };
+      }
 
       if (hasExpand) {
         const { rendered: fullMsgs } = loadAllMessages(sessionFile, true, lineageEntryIds);
@@ -136,7 +181,13 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
         }
 
         const expanded = requested.map((i) => byIndex.get(i)).filter((m): m is NonNullable<typeof m> => Boolean(m));
-        const output = (scope === "all" ? "Scope: all\n\n" : "") + formatRecallOutput(expanded);
+        const expandedOutput = expanded
+          .map((entry) => boundRecallText(formatRecallOutput([entry]), RESULT_BYTE_BUDGET))
+          .join("\n\n");
+        const output = boundRecallText(
+          (scope === "all" ? "Scope: all\n\n" : "") + expandedOutput,
+          RESPONSE_BYTE_BUDGET,
+        );
         return {
           content: [{ type: "text", text: output }],
           details: undefined,
@@ -191,7 +242,10 @@ export const registerRecallTool = (pi: ExtensionAPI) => {
         const footer = page < totalPages
           ? `\n--- Use page:${page + 1}${scope === "all" ? " with scope:'all'" : ""} for more results ---`
           : "";
-        const output = formatRecallOutput(pageResults, params.query, header) + footer;
+        const output = boundRecallText(
+          formatRecallOutput(pageResults, params.query, header) + footer,
+          RESULT_BYTE_BUDGET,
+        );
         return {
           content: [{ type: "text", text: output }],
           details: undefined,
