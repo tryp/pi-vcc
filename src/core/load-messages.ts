@@ -1,5 +1,5 @@
-import { readFileSync } from "fs";
 import type { Message } from "@earendil-works/pi-ai";
+import { ParsedSessionCache } from "./parsed-session-cache";
 import { renderMessage, type RenderedEntry } from "./render-entries";
 
 export interface LoadedMessages {
@@ -7,17 +7,14 @@ export interface LoadedMessages {
   rawMessages: Message[];
 }
 
+const parsedSessionCache = new ParsedSessionCache();
+
 export const loadAllMessages = (
   sessionFile: string,
   full: boolean,
   allowedEntryIds?: Set<string>,
 ): LoadedMessages => {
-  const content = readFileSync(sessionFile, "utf-8");
-  const entries: any[] = [];
-  for (const line of content.split("\n")) {
-    if (!line.trim()) continue;
-    try { entries.push(JSON.parse(line)); } catch {}
-  }
+  const entries = parsedSessionCache.load(sessionFile);
   const rendered: RenderedEntry[] = [];
   const rawMessages: Message[] = [];
 
