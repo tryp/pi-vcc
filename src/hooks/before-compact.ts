@@ -213,6 +213,117 @@ const dbg = (settings: PiVccSettings, data: Record<string, unknown>) => {
 /** Maximum messages to retain while extending the tail for active files. */
 const TAIL_MAX_MESSAGES = 30;
 
+const WHERE_TO_LOOK_SECTION_MAX_CHARS = 1_200;
+const WHERE_TO_LOOK_MAX_CHARS = WHERE_TO_LOOK_SECTION_MAX_CHARS - "[Where To Look]\n".length;
+const WHERE_TO_LOOK_MAX_LINE_CHARS = 120;
+const MAX_JOB_POINTERS = 5;
+const MAX_SOURCE_POINTERS = 5;
+const MAX_CHILD_POINTERS = 3;
+
+const textFromEntry = (entry: any): string[] => {
+  const content = entry?.message?.content ?? entry?.content;
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part: any) => part?.type === "text" && typeof part.text === "string" ? [part.text] : []);
+};
+
+const addUnique = (values: string[], value: unknown) => {
+  if (typeof value !== "string") return;
+  const normalized = value.trim();
+  if (normalized && !values.includes(normalized)) values.push(normalized);
+};
+
+const collectJobIds = (value: any, ids: string[], depth = 0) => {
+  if (depth > 5 || value == null) return;
+  if (typeof value === "string") {
+    const labeled = /\bjob[\s_-]*id\s*[:=]\s*[\"']?([A-Za-z0-9][A-Za-z0-9._:/-]*)/gi;
+    const tmux = /\btmux-\d+-[A-Za-z0-9][A-Za-z0-9-]*/g;
+    for (const match of value.matchAll(labeled)) addUnique(ids, match[1]);
+    for (const match of value.matchAll(tmux)) addUnique(ids, match[0]);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectJobIds(item, ids, depth + 1);
+    return;
+  }
+  if (typeof value === "object") {
+    for (const [key, child] of Object.entries(value)) {
+      if (/^job_?id$/i.test(key)) addUnique(ids, child);
+      collectJobIds(child, ids, depth + 1);
+    }
+  }
+};
+
+const collectWhereToLookPointers = (entries: any[]) => {
+  const jobs: string[] = [];
+  const sourcePointers: string[] = [];
+  const children: string[] = [];
+  for (const entry of entries) {
+    const content = entry?.message?.content ?? entry?.content;
+    let childPathAdded = false;
+    for (const text of textFromEntry(entry)) {
+      collectJobIds(text, jobs);
+      const sourcePattern = /\bSource:\s*([^\s]+)/gi;
+      const chunkPattern = /\bFirst chunk id:\s*([^\s]+)/gi;
+      const sourceMatches = [...text.matchAll(sourcePattern)];
+      const chunkMatches = [...text.matchAll(chunkPattern)];
+      sourceMatches.forEach((sourceMatch, index) => {
+        const nextSourceIndex = sourceMatches[index + 1]?.index ?? text.length;
+        const chunkMatch = chunkMatches.find((match) => match.index! > sourceMatch.index! && match.index! < nextSourceIndex);
+        const sourceId = sourceMatch[1];
+        addUnique(sourcePointers, chunkMatch ? `${sourceId} (first chunk ${chunkMatch[1]})` : sourceId);
+      });
+      const pathPatterns = [
+        /(?:^|\n)\s*Async dir:\s*([^\r\n]+)/gim,
+        /(?:^|\n)\s*Session:\s*([^\r\n]*?\.jsonl)\b/gim,
+        /(?:^|\n)\s*Worktree:\s*([^\r\n]+)/gim,
+      ] as const;
+      for (const pattern of pathPatterns) {
+        const path = pattern.exec(text)?.[1]?.trim();
+        if (path) {
+          if (!childPathAdded) addUnique(children, path);
+          childPathAdded = true;
+          break;
+        }
+      }
+    }
+    if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part?.type === "toolCall") collectJobIds(part.arguments, jobs);
+      }
+    }
+  }
+  return { jobs, sources: sourcePointers, children };
+};
+
+const renderWhereToLook = (boundary: string, entries: any[]): string => {
+  const lines = [`${boundary}.`.slice(0, WHERE_TO_LOOK_MAX_CHARS)];
+  const pointers = collectWhereToLookPointers(entries);
+  const append = (label: string, values: string[], limit: number) => {
+    const included: string[] = [];
+    for (const value of values.slice(0, limit)) {
+      const candidate = `${label}: ${[...included, value].join(", ")}`;
+      if (lines.join("\n").length + 1 + candidate.length > WHERE_TO_LOOK_MAX_CHARS) break;
+      included.push(value);
+    }
+    if (included.length) lines.push(`${label}: ${included.join(", ")}`);
+  };
+  append("Job ids", pointers.jobs, MAX_JOB_POINTERS);
+  append("Context source ids", pointers.sources, MAX_SOURCE_POINTERS);
+  const childPaths: string[] = [];
+  for (const path of pointers.children.slice(0, MAX_CHILD_POINTERS)) {
+    const displayPath = path.length <= WHERE_TO_LOOK_MAX_LINE_CHARS
+      ? path
+      : path.replace(/^\/home\/[^/]+(?=\/)/, "~");
+    if (displayPath.length > WHERE_TO_LOOK_MAX_LINE_CHARS) continue;
+    const candidateLines = [...lines, ...(childPaths.length ? ["Child run paths:", ...childPaths] : ["Child run paths:"]), displayPath];
+    if (candidateLines.join("\n").length > WHERE_TO_LOOK_MAX_CHARS) break;
+    childPaths.push(displayPath);
+  }
+  if (childPaths.length) lines.push("Child run paths:", ...childPaths);
+  return lines.join("\n");
+};
+
 const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, afterCompactionIdx: number) => {
   const foundKeptIdx = firstKeptEntryId
     ? branchEntries.findIndex((entry) => entry.id === firstKeptEntryId)
@@ -229,7 +340,7 @@ const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, aft
   const firstId = summarizedEntries.find((entry) => entry.id)?.id ?? "unknown";
   const lastId = summarizedEntries.at(-1)?.id ?? firstId;
   const boundary = `summarized entries ${firstId}..${lastId} (${summarizedEntries.filter((entry) => entry.type === "message").length} messages); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}`;
-  sections["Where To Look"] = `${boundary}.\nvcc_recall searches pre-compaction history: keywords, mode:"touched", #N:path. context_search/context_get hold oversized tool output (job logs/test runs); child transcripts: pi-subagents asyncDir.`;
+  sections["Where To Look"] = renderWhereToLook(boundary, summarizedEntries);
 
   if (lastAssistant && !keptIds.has(lastAssistant.id)) {
     const message = lastAssistant.message;

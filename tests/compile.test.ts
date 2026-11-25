@@ -95,9 +95,10 @@ describe("ranked additional summary sections", () => {
     );
     const ranking = { maxBriefChars: 1_600, maxBriefCharsCeiling: 1_600, briefCharsPerBlock: 0 };
     const baseline = compileRanked({ messages, ranking });
+    const whereToLook = `Boundary id first-kept-42; ${"pointer-id ".repeat(90)}`;
     const sections = {
       "Resume Point": "Last assistant response: unique_resume_payload",
-      "Where To Look": "Boundary id first-kept-42; use vcc_recall keywords.",
+      "Where To Look": whereToLook,
     };
     const augmented = compileRanked({ messages, ranking, additionalHeaderSections: sections });
     expect(augmented).toContain("[Resume Point]");

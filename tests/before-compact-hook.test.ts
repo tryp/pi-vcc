@@ -246,10 +246,79 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(result.compaction.firstKeptEntryId).toBe("m3");
     expect(result.compaction.summary).toContain("[Where To Look]");
     expect(result.compaction.summary).toContain("first kept entry id m3");
+    expect(result.compaction.summary).not.toContain("Job ids:");
+    expect(result.compaction.summary).not.toContain("Context source ids:");
+    expect(result.compaction.summary).not.toContain("Child run paths:");
     // The last assistant response (m4) is already in the retained tail.
     expect(result.compaction.summary).not.toContain("[Resume Point]");
     expect(result.compaction.details).toMatchObject({ reason: "manual", willRetry: false });
     expect(getLastCompactionStats()).toMatchObject({ reason: "manual", willRetry: false });
+  });
+
+  test("Where To Look carries job, sidecar, and child transcript keys from the summarized range", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+
+    const entries = [
+      msg("m1", "user", "inspect these results"),
+      {
+        id: "m2",
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-1", name: "jobs", arguments: { jobId: "job-from-args-42" } }],
+        },
+      },
+      msg("m2-result", "toolResult", [
+        "Job ID: tmux-4321-runabc",
+        "[context-sidecar] Large bash output indexed locally",
+        "Source: source-uuid-123",
+        "First chunk id: chunk-uuid-456",
+      ].join("\n")),
+      msg("m2-async", "toolResult", "Async dir: /tmp/pi-subagents/async/run-9"),
+      msg("m2-session", "toolResult", "Session: /home/dev/.pi/agent/sessions/run-9/session.jsonl"),
+      msg("m2-worktree", "toolResult", "Worktree: /home/dev/.pi/worktree-checkouts/worker-9"),
+      msg("m3", "user", "continue from there"),
+      msg("m4", "assistant", "done"),
+    ];
+    const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "manual", willRetry: false }));
+
+    expect(result.compaction.firstKeptEntryId).toBe("m3");
+    const summary = result.compaction.summary;
+    expect(summary).toContain("Job ids: job-from-args-42, tmux-4321-runabc");
+    expect(summary).toContain("Context source ids: source-uuid-123 (first chunk chunk-uuid-456)");
+    expect(summary).toContain("Child run paths:");
+    expect(summary).toContain("/tmp/pi-subagents/async/run-9");
+    expect(summary).toContain("/home/dev/.pi/agent/sessions/run-9/session.jsonl");
+    expect(summary).toContain("/home/dev/.pi/worktree-checkouts/worker-9");
+    const whereToLook = summary.split("[Where To Look]\n")[1]?.split("\n\n---\n\n")[0] ?? "";
+    expect(whereToLook.length + "[Where To Look]\n".length).toBeLessThanOrEqual(1_200);
+  });
+
+  test("Where To Look keeps its 1,200-character cap and oldest pointers first", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const receipts = Array.from({ length: 12 }, (_, index) => msg(
+      `result-${index}`,
+      "toolResult",
+      [
+        `Job ID: job-${index}-${"j".repeat(70)}`,
+        `[context-sidecar] Large output indexed locally`,
+        `Source: source-${index}-${"s".repeat(30)}`,
+        `First chunk id: chunk-${index}-${"c".repeat(30)}`,
+        `Async dir: /tmp/async-run-${index}-${"p".repeat(70)}`,
+      ].join("\n"),
+    ));
+    const entries = [msg("m1", "user"), ...receipts, msg("m3", "user"), msg("m4", "assistant")];
+    const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "manual", willRetry: false }));
+    const whereToLook = result.compaction.summary.split("[Where To Look]\n")[1]?.split("\n\n---\n\n")[0] ?? "";
+
+    expect(whereToLook.length + "[Where To Look]\n".length).toBeLessThanOrEqual(1_200);
+    expect(whereToLook).toContain("job-0-");
+    expect(whereToLook).not.toContain("job-5-");
+    expect(whereToLook).toContain("source-0-");
   });
 
   test("threshold override still compacts and records reason metadata", () => {
