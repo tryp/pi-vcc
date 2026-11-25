@@ -28,7 +28,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
-TESTS = ["tests/provenance.test.ts", "tests/before-compact-hook.test.ts"]
+TESTS = ["tests/provenance.test.ts", "tests/before-compact-hook.test.ts", "tests/compile.test.ts"]
 
 # (description, file, old, new)
 MUTATIONS: list[tuple[str, str, str, str]] = [
@@ -151,6 +151,18 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
         "src/core/rank.ts",
         'if (block.kind === "custom") add(ranked, 8, "extension-notification");',
         'if (block.kind === "custom") add(ranked, 18, "extension-notification");',
+    ),
+    (
+        "resume point duplicates a response already in the kept tail",
+        "src/hooks/before-compact.ts",
+        "if (lastAssistant && !keptIds.has(lastAssistant.id)) {",
+        "if (lastAssistant) {",
+    ),
+    (
+        "resume pointers are added on top of the ranked summary budget",
+        "src/core/summarize.ts",
+        "const reserveChars = extraChars ? extraChars + 128 : 0;",
+        "const reserveChars = 0;",
     ),
 ]
 

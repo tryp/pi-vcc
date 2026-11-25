@@ -15,13 +15,14 @@ export interface CompileInput {
   messages: (Message | NormalizableMessage)[];
   previousSummary?: string;
   fileOps?: FileOps;
+  additionalHeaderSections?: Partial<Record<"Resume Point" | "Where To Look", string>>;
 }
 
 export interface RankedCompileInput extends CompileInput {
   ranking?: BriefRankingOptions;
 }
 
-const HEADER_NAMES = ["Session Goal", "Files And Changes", "Commits", "Outstanding Context", "User Preferences"];
+const HEADER_NAMES = ["Session Goal", "Files And Changes", "Commits", "Outstanding Context", "User Preferences", "Resume Point", "Where To Look"];
 
 const SEPARATOR = "\n\n---\n\n";
 
@@ -51,8 +52,11 @@ const briefOf = (text: string): string => {
 
 /** Merge a header section */
 const mergeHeaderSection = (header: string, prev: string, fresh: string): string => {
-  // Outstanding Context is volatile -- always use fresh only
+  // Outstanding Context is volatile -- always use fresh only.
   if (header === "Outstanding Context") return fresh;
+  // These live pointers are refreshed when available, but survive a compaction
+  // whose cut does not produce a replacement pointer.
+  if (header === "Resume Point" || header === "Where To Look") return fresh || prev;
   if (!prev) return fresh;
   if (!fresh) return prev;
 
@@ -238,7 +242,16 @@ const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBl
   const blocks = filterNoise(normalize(input.messages));
   const briefBlocks = options.briefBlocksFor?.(blocks);
   const data = buildSections({ blocks, briefBlocks, fileOps: input.fileOps });
-  const fresh = formatSummary(data, { capBriefTranscript: options.capFreshBrief ?? true });
+  let fresh = formatSummary(data, { capBriefTranscript: options.capFreshBrief ?? true });
+  const additional = Object.entries(input.additionalHeaderSections ?? {})
+    .filter(([, body]) => typeof body === "string" && body.trim())
+    .map(([name, body]) => `[${name}]\n${body!.trim()}`);
+  if (additional.length) {
+    const separatorAt = fresh.indexOf(SEPARATOR);
+    const headers = separatorAt < 0 ? fresh : fresh.slice(0, separatorAt);
+    const brief = separatorAt < 0 ? "" : fresh.slice(separatorAt);
+    fresh = [headers, ...additional].filter(Boolean).join("\n\n") + brief;
+  }
   // Strip any legacy RECALL_NOTE baked into prev summary (pre-fix format)
   // so merge doesn't re-stack it inside the brief.
   const prev = input.previousSummary
@@ -252,15 +265,31 @@ const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBl
 export const compile = (input: CompileInput): string =>
   compileWithBriefBlocks(input);
 
-export const compileRanked = (input: RankedCompileInput): string =>
-  compileWithBriefBlocks(input, {
+export const compileRanked = (input: RankedCompileInput): string => {
+  const extraChars = Object.entries(input.additionalHeaderSections ?? {})
+    .reduce((sum, [name, body]) => sum + (body?.trim() ? name.length + body.trim().length + 3 : 0), 0);
+  // Reserve the section bytes plus a small block-boundary margin: ranked
+  // transcript blocks are indivisible, so an exact subtraction can exceed the
+  // original total-size ceiling by one selected block.
+  const reserveChars = extraChars ? extraChars + 128 : 0;
+  const ranking = reserveChars && input.ranking ? {
+    ...input.ranking,
+    ...(input.ranking.maxBriefChars !== undefined
+      ? { maxBriefChars: Math.max(0, input.ranking.maxBriefChars - reserveChars) }
+      : {}),
+    ...(input.ranking.maxBriefCharsCeiling !== undefined
+      ? { maxBriefCharsCeiling: Math.max(0, input.ranking.maxBriefCharsCeiling - reserveChars) }
+      : {}),
+  } : input.ranking;
+  return compileWithBriefBlocks(input, {
     briefBlocksFor: (blocks) => selectRankedBriefBlocks(blocks, {
-      ...input.ranking,
-      fileOps: input.ranking?.fileOps ?? input.fileOps,
+      ...ranking,
+      fileOps: ranking?.fileOps ?? input.fileOps,
     }),
     capFreshBrief: false,
     preserveFreshBriefOnMerge: true,
   });
+};
 
 const stripRecallNote = (text: string): string => {
   // Remove trailing RECALL_NOTE (and any separators surrounding it) if present.

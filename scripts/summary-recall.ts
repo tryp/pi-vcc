@@ -51,13 +51,42 @@ for (const sample of samples) {
   try { loaded = loadSessionMessages(sample.copy); } catch { continue; }
   const messages = loaded.messages;
   if (messages.length < 20) continue;
+  // Use a deterministic 80/20 cut. Resume carry-over is simulated only when
+  // the branch's last assistant message falls inside the summarized prefix.
   const cut = Math.max(1, Math.floor(messages.length * 0.8));
+  const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
   const summarized = messages.slice(0, cut);
   const keptTail = messages.slice(cut);
   const tailText = keptTail.map(textOf).join("\n");
+  const lastAssistant = messages[lastAssistantIndex];
+  const assistantText = lastAssistant
+    ? (typeof lastAssistant.content === "string" ? lastAssistant.content : Array.isArray(lastAssistant.content)
+      ? lastAssistant.content.filter((part: any) => part.type === "text").map((part: any) => part.text ?? "").join("\n")
+      : "").slice(0, 4_800)
+    : "";
+  const toolCalls = lastAssistant && Array.isArray(lastAssistant.content)
+    ? lastAssistant.content.filter((part: any) => part.type === "toolCall").map((part: any) => {
+        const args = part.arguments ?? {};
+        const target = args.file_path ?? args.path ?? args.command ?? args.cmd ?? JSON.stringify(args);
+        return `- ${part.name}: ${String(target).replace(/\s+/g, " ").slice(0, 300)}`;
+      })
+    : [];
+  const lastToolResult = messages.slice(lastAssistantIndex + 1, cut).reverse().find((message) => message.role === "toolResult");
+  const toolResultText = lastToolResult ? textOf(lastToolResult).slice(0, 1_200) : "";
+  const additionalHeaderSections: Record<string, string> = {
+    "Where To Look": `summarized messages 0..${cut - 1} (${cut} messages); first kept message index ${cut}. vcc_recall searches pre-compaction history: keywords, mode:"touched", #N:path. context_search/context_get hold oversized tool output; child transcripts: pi-subagents asyncDir.`,
+  };
+  if (lastAssistantIndex >= 0 && lastAssistantIndex < cut) {
+    additionalHeaderSections["Resume Point"] = [
+      assistantText ? `Last assistant response (capped at ~1,200 tokens):\n${assistantText}` : "Last assistant response: (no text)",
+      ...(toolCalls.length ? ["Tool calls:", ...toolCalls] : []),
+      ...(toolResultText ? [`Final tool result (~300-token cap):\n${toolResultText}`] : []),
+    ].join("\n");
+  }
   const charsPerToken = 4;
   const summary = compileRanked({
     messages: summarized,
+    additionalHeaderSections,
     ranking: {
       maxBriefChars: 1_100 * charsPerToken,
       maxBriefCharsCeiling: 2_000 * charsPerToken,

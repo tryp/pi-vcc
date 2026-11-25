@@ -73,7 +73,7 @@ export SOURCE RUNTIME SMOKE_SCRIPT SMOKE_TIMEOUT PI_MONO PI_CODING_AGENT PI_AI P
 DEPLOY_FILES := index.ts package.json tsconfig.json README.md
 DEPLOY_DIRS := src scripts tests
 
-.PHONY: deploy deploy-preflight path-overrides-preflight verify deployed-commit check-loaded link-packages link-packages-preflight test test-suite test-all smoke-test candidate-smoke-test runtime-smoke-test mutcheck-provenance e2e-provenance
+.PHONY: deploy deploy-preflight path-overrides-preflight verify deployed-commit check-loaded link-packages link-packages-preflight test test-suite summary-recall test-all smoke-test candidate-smoke-test runtime-smoke-test mutcheck-provenance e2e-provenance
 
 # Reject bytes that POSIX command substitution would otherwise strip before
 # path normalization. Keep this as a dependency of every target that consumes

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "bun:test";
-import { compile } from "../src/core/summarize";
+import { compile, compileRanked } from "../src/core/summarize";
 import {
   userMsg,
   assistantText,
@@ -85,6 +85,27 @@ describe("compile", () => {
     const maxLineLength = Math.max(...r.split("\n").map((line) => line.length));
     expect(r).toContain("vcc_recall");
     expect(maxLineLength).toBeLessThanOrEqual(120);
+  });
+});
+
+describe("ranked additional summary sections", () => {
+  it("preserves sections across compaction and spends their bytes from the ranked budget", () => {
+    const messages = Array.from({ length: 80 }, (_, i) =>
+      i % 2 === 0 ? userMsg(`request ${i} with substantial unique detail`) : assistantText(`Response ${i}: ${"distinctive output ".repeat(18)}`),
+    );
+    const ranking = { maxBriefChars: 1_600, maxBriefCharsCeiling: 1_600, briefCharsPerBlock: 0 };
+    const baseline = compileRanked({ messages, ranking });
+    const sections = {
+      "Resume Point": "Last assistant response: unique_resume_payload",
+      "Where To Look": "Boundary id first-kept-42; use vcc_recall keywords.",
+    };
+    const augmented = compileRanked({ messages, ranking, additionalHeaderSections: sections });
+    expect(augmented).toContain("[Resume Point]");
+    expect(augmented).toContain("[Where To Look]");
+    expect(augmented.length).toBeLessThanOrEqual(baseline.length);
+    const merged = compileRanked({ messages: [userMsg("next")], previousSummary: augmented });
+    expect(merged).toContain("unique_resume_payload");
+    expect(merged).toContain("Boundary id first-kept-42");
   });
 });
 

@@ -213,6 +213,55 @@ const dbg = (settings: PiVccSettings, data: Record<string, unknown>) => {
 /** Maximum messages to retain while extending the tail for active files. */
 const TAIL_MAX_MESSAGES = 30;
 
+const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, afterCompactionIdx: number) => {
+  const foundKeptIdx = firstKeptEntryId
+    ? branchEntries.findIndex((entry) => entry.id === firstKeptEntryId)
+    : branchEntries.length;
+  const keptIdx = foundKeptIdx;
+  if (keptIdx < 0) return {};
+  const startIdx = Math.max(0, afterCompactionIdx + 1);
+  const summarizedEntries = branchEntries.slice(startIdx, keptIdx);
+  const keptIds = new Set(branchEntries.slice(keptIdx).map((entry) => entry.id));
+  const lastAssistant = [...branchEntries.slice(startIdx)].reverse().find(
+    (entry) => entry.type === "message" && entry.message?.role === "assistant",
+  );
+  const sections: Partial<Record<"Resume Point" | "Where To Look", string>> = {};
+  const firstId = summarizedEntries.find((entry) => entry.id)?.id ?? "unknown";
+  const lastId = summarizedEntries.at(-1)?.id ?? firstId;
+  const boundary = `summarized entries ${firstId}..${lastId} (${summarizedEntries.filter((entry) => entry.type === "message").length} messages); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}`;
+  sections["Where To Look"] = `${boundary}.\nvcc_recall searches pre-compaction history: keywords, mode:"touched", #N:path. context_search/context_get hold oversized tool output (job logs/test runs); child transcripts: pi-subagents asyncDir.`;
+
+  if (lastAssistant && !keptIds.has(lastAssistant.id)) {
+    const message = lastAssistant.message;
+    const content = Array.isArray(message.content) ? message.content : [];
+    const response = (typeof message.content === "string" ? message.content : content
+      .filter((part: any) => part?.type === "text")
+      .map((part: any) => part.text ?? "").join("\n")).slice(0, 4_800);
+    const calls = content.filter((part: any) => part?.type === "toolCall").map((part: any) => {
+      const args = part.arguments ?? {};
+      const target = args.file_path ?? args.path ?? args.command ?? args.cmd ?? JSON.stringify(args);
+      return `- ${part.name}: ${String(target).replace(/\s+/g, " ").slice(0, 300)}`;
+    });
+    const lastAssistantIdx = branchEntries.findIndex((entry) => entry.id === lastAssistant.id);
+    const toolResult = branchEntries.slice(lastAssistantIdx + 1, keptIdx).reverse().find(
+      (entry) => entry.type === "message" && entry.message?.role === "toolResult",
+    );
+    const resultText = toolResult
+      ? (typeof toolResult.message.content === "string"
+        ? toolResult.message.content
+        : Array.isArray(toolResult.message.content)
+          ? toolResult.message.content.filter((part: any) => part?.type === "text").map((part: any) => part.text ?? "").join("\n")
+          : "").slice(0, 1_200)
+      : "";
+    sections["Resume Point"] = [
+      response ? `Last assistant response (capped at ~1,200 tokens):\n${response}` : "Last assistant response: (no text)",
+      ...(calls.length ? ["Tool calls:", ...calls] : []),
+      ...(resultText ? [`Final tool result (~300-token cap):\n${resultText}`] : []),
+    ].join("\n");
+  }
+  return sections;
+};
+
 const previewContent = (content: unknown): string => {
   if (typeof content === "string") return content.slice(0, 300);
   if (Array.isArray(content)) {
@@ -1009,9 +1058,16 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     const RANKED_BRIEF_BUDGET_TOKENS = summaryBudgets.floorTokens;
     const RANKED_BRIEF_CEILING_TOKENS = summaryBudgets.ceilingTokens;
     const RANKED_BRIEF_TOKENS_PER_BLOCK = 15;
+    const lastCompactionEntry = [...branchEntries].reverse().find((entry: any) => entry.type === "compaction");
+    const additionalHeaderSections = resumePointSections(
+      branchEntries as any[],
+      firstKeptEntryId,
+      lastCompactionEntry ? (branchEntries as any[]).indexOf(lastCompactionEntry) : -1,
+    );
     const summary = compileRanked({
       messages: agentMessages as NormalizableMessage[],
       previousSummary: preparation.previousSummary,
+      additionalHeaderSections,
       fileOps: {
         readFiles: [...preparation.fileOps.read],
         modifiedFiles: [...preparation.fileOps.written, ...preparation.fileOps.edited],

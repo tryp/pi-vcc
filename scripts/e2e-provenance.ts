@@ -79,7 +79,19 @@ const BRANCH_ENTRIES = [
     { jobId: "tmux-612613-98", status: "completed", exitCode: 0, duration: "6s", sourceId: "ctx_bg_x" },
   ),
   CUSTOM("c5", "auto_diag", "[auto-diag] agent-session.ts: 2 new error(s)\n  L2522 (2304) Cannot find name 'estimateProviderContextTokens'", null),
-  M("a3", "assistant", "Applying the fix and re-running the focused test."),
+  {
+    id: "a3",
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Applying the fix and re-running the focused test." },
+        { type: "toolCall", id: "call3", name: "Read", arguments: { file_path: "src/context-estimate.ts" } },
+      ],
+    },
+  },
+  { id: "t3", type: "message", message: { role: "toolResult", toolCallId: "call3", toolName: "Read", content: "returned boundary marker from the focused test" } },
+  M("u2", "user", "Keep this request verbatim after compaction."),
 ];
 
 const SENTINELS = [
@@ -121,7 +133,7 @@ export default function e2eProvenance(pi: ExtensionAPI) {
       willRetry: false,
     },
     ctx,
-  ) as { cancel?: boolean; compaction?: { summary: string } } | undefined;
+  ) as { cancel?: boolean; compaction?: { summary: string; firstKeptEntryId?: string } } | undefined;
 
   if (!result || result.cancel || !result.compaction) {
     console.error(`E2E_PROVENANCE_FAIL: hook returned ${JSON.stringify(result ?? null)}`);
@@ -130,7 +142,17 @@ export default function e2eProvenance(pi: ExtensionAPI) {
   }
 
   const summary = result.compaction.summary;
+  const boundaryId = result.compaction.firstKeptEntryId;
   const failures: string[] = [];
+  if (!summary.includes("[Resume Point]")) failures.push("missing conditional [Resume Point]");
+  if (!summary.includes("[Where To Look]")) failures.push("missing [Where To Look]");
+  if (!boundaryId || !summary.includes(`first kept entry id ${boundaryId}`)) {
+    failures.push(`missing actual cut boundary id ${String(boundaryId)}`);
+  }
+  if (!summary.includes("Read: src/context-estimate.ts")) failures.push("resume point omitted the last assistant tool call");
+  if (!summary.includes("Final tool result") || !summary.includes("returned boundary marker")) {
+    failures.push("resume point omitted the in-flight turn's tool result");
+  }
 
   // 1. No extension message sits under a [user] header.
   let header = "";

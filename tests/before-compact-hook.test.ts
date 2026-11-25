@@ -132,6 +132,8 @@ describe("registerBeforeCompactHook: cancel paths", () => {
     expect(result.cancel).toBeUndefined();
     expect(result.compaction).toBeDefined();
     expect(result.compaction.firstKeptEntryId).toBe("");
+    expect(result.compaction.summary).toContain("first kept entry id none (entire active branch summarized)");
+    expect(result.compaction.summary).toContain("[Resume Point]");
   });
  
   test("/compact with override=true cancels and notifies (NEW: was silent before)", () => {
@@ -242,6 +244,10 @@ describe("registerBeforeCompactHook: compact-all path", () => {
 
     expect(result.compaction).toBeDefined();
     expect(result.compaction.firstKeptEntryId).toBe("m3");
+    expect(result.compaction.summary).toContain("[Where To Look]");
+    expect(result.compaction.summary).toContain("first kept entry id m3");
+    // The last assistant response (m4) is already in the retained tail.
+    expect(result.compaction.summary).not.toContain("[Resume Point]");
     expect(result.compaction.details).toMatchObject({ reason: "manual", willRetry: false });
     expect(getLastCompactionStats()).toMatchObject({ reason: "manual", willRetry: false });
   });
