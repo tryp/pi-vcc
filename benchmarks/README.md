@@ -204,6 +204,15 @@ tuning).
 - The firm, defensible claim is **no median regression + higher fact-density**,
   not a large recall win.
 
+## Summary vs recall coverage
+
+Run `make summary-recall` (optionally `make summary-recall SESSIONS=50`) to sample
+real sessions deterministically without model/API calls. It reports (a) sampled
+facts already present in the emitted summary, (b) absent facts recoverable with
+the real `vcc_recall` search path, and (c) facts found by neither. (c) is the
+number to move into either the summary or a more searchable/citable surface;
+summary omission alone is not a loss when recall can still find the source.
+
 ## 8. Run it on your own sessions
 
 [`benchmark.ts`](./benchmark.ts) is a **template**: a single self-contained file

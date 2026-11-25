@@ -106,6 +106,9 @@ BUN ?= bun
 test: link-packages  ## Run interface tests
 	$(BUN) test tests/interface.test.ts
 
+summary-recall: link-packages  ## Measure summary coverage versus real vcc_recall retrieval
+	$(BUN) run scripts/summary-recall.ts $(or $(SESSIONS),25)
+
 # The full suite covers provenance, compaction, ranking, and recall. `make test`
 # runs only the interface file, so use this before deploying a summarizer change.
 test-suite: link-packages  ## Run the whole test suite
