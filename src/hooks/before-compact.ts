@@ -219,6 +219,8 @@ const WHERE_TO_LOOK_MAX_LINE_CHARS = 120;
 const MAX_JOB_POINTERS = 5;
 const MAX_SOURCE_POINTERS = 5;
 const MAX_CHILD_POINTERS = 3;
+const BOUNDARY_CAPSULE_MAX_ITEMS = 5;
+const BOUNDARY_CAPSULE_MAX_CHARS = 760;
 
 const textFromEntry = (entry: any): string[] => {
   const content = entry?.message?.content ?? entry?.content;
@@ -324,6 +326,53 @@ const renderWhereToLook = (boundary: string, entries: any[]): string => {
   return lines.join("\n");
 };
 
+export const capWithOverflow = (text: string, maxChars: number): string => {
+  if (text.length <= maxChars) return text;
+  const marker = "...[OVERFLOW]";
+  return `${text.slice(0, Math.max(0, maxChars - marker.length))}${marker}`;
+};
+
+export const cappedBoundaryItems = (items: string[], maxItems = BOUNDARY_CAPSULE_MAX_ITEMS, maxChars = BOUNDARY_CAPSULE_MAX_CHARS): string => {
+  const kept: string[] = [];
+  let used = 0;
+  let overflow = items.length > maxItems;
+  for (const item of items.slice(0, maxItems)) {
+    const line = `- ${item}`;
+    if (used + line.length + 1 > maxChars) { overflow = true; break; }
+    kept.push(line);
+    used += line.length + 1;
+  }
+  if (overflow) {
+    const marker = `- [OVERFLOW: ${Math.max(1, items.length - kept.length)} omitted]`;
+    while (kept.length && kept.join("\n").length + marker.length + 1 > maxChars) kept.pop();
+    kept.push(marker);
+  }
+  return kept.join("\n");
+};
+
+const textFromMessage = (entry: any): string => textFromEntry(entry).join("\n");
+
+export const boundaryCapsule = (summarizedEntries: any[], retainedEntries: any[]): string => {
+  const rawTail = retainedEntries.slice(0, 30).map(textFromMessage).join("\n").slice(-6_000);
+  const references = [...rawTail.matchAll(/\b(?:this|that|these|those|it|they|above|below|former|latter)\b[^\n.!?]{0,90}/gi)]
+    .map((match) => `Tail deictic: ${match[0].trim()}`);
+  const prior = summarizedEntries.slice(-30).map(textFromMessage).join("\n").slice(-6_000);
+  const paths = [...prior.matchAll(/(?:\/[^\s\"'<>]+|(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]+)/g)].map((m) => m[0]);
+  const latestPath = paths.at(-1);
+  const lastUser = [...summarizedEntries].reverse().find((entry) => entry.type === "message" && entry.message?.role === "user");
+  const lastAssistant = [...summarizedEntries].reverse().find((entry) => entry.type === "message" && entry.message?.role === "assistant");
+  const task = textFromMessage(lastUser ?? lastAssistant).replace(/\s+/g, " ").trim();
+  const assistantText = textFromMessage(lastAssistant ?? {}).replace(/\s+/g, " ").trim();
+  const approach = assistantText.slice(0, 120);
+  const items = [
+    `Tail deictic references: ${references.length ? references.slice(-3).map((ref) => ref.replace("Tail deictic: ", "")).join(" | ") : "none detected"}`,
+    `Active file/approach at cut: ${latestPath ?? "file uncertain"}; approach: ${approach || "uncertain (not identified)"}`,
+    `Pending task: ${task ? `${task.slice(0, 150)}${task.length > 150 ? " [clipped]" : ""}` : "uncertain (not identified)"}`,
+    "Dependencies referenced only in summarized text: uncertain; recall before relying on them.",
+  ];
+  return `Tail continuity (tail is raw; dependencies from summary may be uncertain):\n${cappedBoundaryItems(items)}`;
+};
+
 const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, afterCompactionIdx: number) => {
   const foundKeptIdx = firstKeptEntryId
     ? branchEntries.findIndex((entry) => entry.id === firstKeptEntryId)
@@ -336,10 +385,16 @@ const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, aft
   const lastAssistant = [...branchEntries.slice(startIdx)].reverse().find(
     (entry) => entry.type === "message" && entry.message?.role === "assistant",
   );
-  const sections: Partial<Record<"Resume Point" | "Where To Look", string>> = {};
+  const sections: Record<string, string> = {};
   const firstId = summarizedEntries.find((entry) => entry.id)?.id ?? "unknown";
   const lastId = summarizedEntries.at(-1)?.id ?? firstId;
-  const boundary = `summarized entries ${firstId}..${lastId} (${summarizedEntries.filter((entry) => entry.type === "message").length} messages); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}`;
+  const messageCount = summarizedEntries.filter((entry) => entry.type === "message").length;
+  const firstText = textFromMessage(summarizedEntries.find((entry) => entry.type === "message") ?? {}).replace(/\s+/g, " ").trim();
+  const recallQuery = firstText.slice(0, 90) || firstId;
+  const boundary = `summarized entries ${firstId}..${lastId} (${messageCount} messages); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}`;
+  const manifest = capWithOverflow(`SUMMARIZED entries ${firstId}..${lastId}; messages=${messageCount}; vcc_recall({query:${JSON.stringify(recallQuery)}}); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}; RAW_RETAINED_TAIL starts at entry ${firstKeptEntryId || "none"}`, 320);
+  sections["Omission Manifest"] = manifest;
+  sections["Boundary Continuity"] = boundaryCapsule(summarizedEntries, branchEntries.slice(keptIdx));
   sections["Where To Look"] = renderWhereToLook(boundary, summarizedEntries);
 
   if (lastAssistant && !keptIds.has(lastAssistant.id)) {

@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { buildOwnCut } from "../src/hooks/before-compact";
+import { buildOwnCut, cappedBoundaryItems, capWithOverflow, boundaryCapsule } from "../src/hooks/before-compact";
 
 const msg = (id: string, role: "user" | "assistant" | "toolResult", content = "x") => ({
   id,
@@ -18,6 +18,38 @@ const fileOps = (files: { read?: string[]; modified?: string[]; created?: string
   readFiles: files.read,
   modifiedFiles: files.modified,
   createdFiles: files.created,
+});
+
+describe("boundary capsule limits", () => {
+  test("caps item count and explicitly marks overflow", () => {
+    const rendered = cappedBoundaryItems(Array.from({ length: 8 }, (_, i) => `item-${i}`), 3, 1000);
+    expect(rendered).toContain("item-0");
+    expect(rendered).toContain("item-2");
+    expect(rendered).not.toContain("item-3");
+    expect(rendered).toContain("[OVERFLOW:");
+  });
+
+  test("caps characters and emits overflow instead of silent truncation", () => {
+    const rendered = cappedBoundaryItems(["x".repeat(80), "second item"], 5, 35);
+    expect(rendered.length).toBeLessThanOrEqual(35);
+    expect(rendered).toContain("[OVERFLOW:");
+  });
+
+  test("omission manifest clipping stays within cap and marks overflow", () => {
+    const rendered = capWithOverflow("SUMMARIZED entries " + "x".repeat(100), 40);
+    expect(rendered.length).toBe(40);
+    expect(rendered).toEndWith("...[OVERFLOW]");
+  });
+
+  test("capsule distinguishes tail references and labels uncertain context", () => {
+    const prior = [{ type: "message", message: { role: "user", content: "Update src/main.ts using the new parser." } }];
+    const tail = [{ type: "message", message: { role: "assistant", content: "Use that approach above." } }];
+    const rendered = boundaryCapsule(prior, tail);
+    expect(rendered).toContain("Tail deictic references:");
+    expect(rendered).toContain("src/main.ts");
+    expect(rendered).toContain("Pending task:");
+    expect(rendered).toContain("uncertain");
+  });
 });
 
 describe("buildOwnCut", () => {

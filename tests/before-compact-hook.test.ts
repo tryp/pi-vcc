@@ -292,6 +292,11 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(summary).toContain("/tmp/pi-subagents/async/run-9");
     expect(summary).toContain("/home/dev/.pi/agent/sessions/run-9/session.jsonl");
     expect(summary).toContain("/home/dev/.pi/worktree-checkouts/worker-9");
+    expect(summary).toContain("[Omission Manifest]");
+    expect(summary).toContain('SUMMARIZED entries m1..m2-worktree; messages=6; vcc_recall({query:"inspect these results"})');
+    expect(summary).toContain("RAW_RETAINED_TAIL starts at entry m3");
+    expect(summary).toContain("[Boundary Continuity]");
+    expect(summary).toContain("Dependencies referenced only in summarized text: uncertain");
     const whereToLook = summary.split("[Where To Look]\n")[1]?.split("\n\n---\n\n")[0] ?? "";
     expect(whereToLook.length + "[Where To Look]\n".length).toBeLessThanOrEqual(1_200);
   });
