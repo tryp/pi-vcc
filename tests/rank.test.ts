@@ -69,6 +69,21 @@ describe("section-aware brief ranking prototype", () => {
     expect(selected).toContain(blocks[7]);
   });
 
+  it("does not overshoot the block cap to admit a command with its outcome", () => {
+    // A call and its paired result are admitted atomically. With one slot they cannot
+    // both fit, so the reservation drops the pair instead of exceeding maxBlocks: an
+    // over-budget brief costs tokens on every later request, while the command alone
+    // would read as reliable without its outcome.
+    const blocks: NormalizedBlock[] = [
+      { kind: "tool_call", name: "bash", args: { command: "bun test verification.test.ts" }, sourceIndex: 0 },
+      { kind: "tool_result", name: "bash", text: "verified successfully", sourceIndex: 1 },
+    ];
+
+    const selected = selectRankedBriefBlocks(blocks, { maxBlocks: 1, preserveRecentBlocks: 0 });
+
+    expect(selected.length).toBeLessThanOrEqual(1);
+  });
+
   it("selects ranked blocks chronologically after scoring", () => {
     const blocks: NormalizedBlock[] = [
       { kind: "tool_call", name: "Read", args: { file_path: "noise-a.ts" } },
