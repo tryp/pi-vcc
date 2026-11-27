@@ -58,6 +58,17 @@ describe("section-aware brief ranking prototype", () => {
     expect(ranked[0].reasons).toContain("nonzero-exit");
   });
 
+  it("keeps a selected command paired with its otherwise-dropped result", () => {
+    const blocks: NormalizedBlock[] = [
+      ...Array.from({ length: 6 }, (_, i) => ({ kind: "tool_call" as const, name: "Read", args: { file_path: `noise-${i}` } })),
+      { kind: "tool_call", name: "bash", args: { command: "bun test verification.test.ts" }, sourceIndex: 4 },
+      { kind: "tool_result", name: "bash", text: "verified successfully", sourceIndex: 5 },
+    ];
+    const selected = selectRankedBriefBlocks(blocks, { maxBlocks: 2, preserveRecentBlocks: 0 });
+    expect(selected).toContain(blocks[6]);
+    expect(selected).toContain(blocks[7]);
+  });
+
   it("selects ranked blocks chronologically after scoring", () => {
     const blocks: NormalizedBlock[] = [
       { kind: "tool_call", name: "Read", args: { file_path: "noise-a.ts" } },
@@ -114,7 +125,7 @@ describe("section-aware brief ranking prototype", () => {
     expect(selected).toContain(blocks[0]);
     expect(selected).toContain(blocks[1]);
     expect(selected).toContain(blocks[2]);
-    expect(selected).not.toContain(blocks[3]);
+    expect(selected).toContain(blocks[3]);
     expect(selected).not.toContain(blocks[4]);
   });
 

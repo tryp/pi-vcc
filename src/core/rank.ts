@@ -287,7 +287,15 @@ export const selectRankedBriefBlocks = (
       if (usedChars + costs[item.index] > maxBriefChars!) continue;
       usedChars += costs[item.index];
     }
+    const resultIndex = item.index + 1;
+    const result = blocks[resultIndex];
+    const hasPairedResult = item.block.kind === "tool_call" && result?.kind === "tool_result" &&
+      (item.block.sourceIndex == null || result.sourceIndex == null || result.sourceIndex === item.block.sourceIndex + 1);
+    // Reserve both slots before admitting a command, so the hard block cap
+    // cannot leave a selected command without its outcome.
+    if (hasPairedResult && selected.size + 2 > maxBlocks) continue;
     selected.add(item.index);
+    if (hasPairedResult) selected.add(resultIndex);
     if (key) seenKeys.add(key);
   }
 

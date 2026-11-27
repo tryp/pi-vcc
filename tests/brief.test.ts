@@ -48,7 +48,7 @@ describe("compileBrief", () => {
     ];
     const r = compileBrief(blocks);
     expect(r).toContain("[user]\n$ npm test (#2)");
-    expect(r).not.toContain("FAIL noisy output");
+    expect(r).toContain("exit 1: FAIL noisy output");
   });
 
   it("drops trivial preamble lines and surfaces the real command", () => {

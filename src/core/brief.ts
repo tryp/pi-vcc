@@ -269,7 +269,8 @@ export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
         const cmd = compressBash(b.command);
         const ref = b.sourceIndex != null ? ` (#${b.sourceIndex})` : "";
         if (cmd) {
-          push("[user]", `$ ${cmd}${ref}`);
+          const outcome = `exit ${b.exitCode == null ? "unknown" : b.exitCode}: ${clip((b.output || "(no output)").trim().split("\\n").find((line) => line.trim()) || "(no output)", 120)}`;
+          push("[user]", `$ ${cmd}${ref} -> ${outcome}`);
         }
         lastHeader = "[user]";
         break;
