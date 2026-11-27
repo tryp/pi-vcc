@@ -262,10 +262,11 @@ export const buildBriefSections = (blocks: NormalizedBlock[]): BriefLine[] => {
       }
       case "bash": {
         // `!` commands are the human's own action, so they stay under [user].
-        // The output is deliberately NOT rendered: brief.test.ts pins that, and
-        // the brief is budget-bounded with the full message reachable through
-        // vcc_recall. (convertToLlm's bashExecutionToText used to include it,
-        // because it flattened bashExecution to a plain user message.)
+        // The outcome is rendered as a bounded prefix (`exit N: <first line>`,
+        // clipped to 120 chars) because an exit code alone does not say what
+        // happened, and a command whose result was dropped reads as success. The
+        // full output stays out of the brief and is reachable through vcc_recall;
+        // brief.test.ts pins the clip.
         const cmd = compressBash(b.command);
         const ref = b.sourceIndex != null ? ` (#${b.sourceIndex})` : "";
         if (cmd) {
