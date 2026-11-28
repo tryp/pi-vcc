@@ -352,6 +352,45 @@ export const cappedBoundaryItems = (items: string[], maxItems = BOUNDARY_CAPSULE
 
 const textFromMessage = (entry: any): string => textFromEntry(entry).join("\n");
 
+const normalizedSubstantiveText = (entry: any): string => {
+  if (entry?.type !== "message" || entry.message?.role === "toolResult") return "";
+  const text = textFromMessage(entry).replace(/\s+/g, " ").trim();
+  if (text.length < 24 || /^(?:New intercom message above|\[intercom:|\*\*From )/i.test(text)) return "";
+  if (/\bJob\b[\s\S]*\bcompleted\b/i.test(text)) return "";
+  return text;
+};
+
+const clipOnWordBoundary = (text: string, maxChars: number): string => {
+  const clipped = text.slice(0, maxChars);
+  if (clipped.length === text.length) return clipped;
+  const boundary = clipped.lastIndexOf(" ");
+  return boundary > 0 ? clipped.slice(0, boundary) : clipped;
+};
+
+const lastSubstantiveText = (entries: any[], role: string): string => {
+  const entry = [...entries].reverse().find((candidate) =>
+    candidate.message?.role === role && normalizedSubstantiveText(candidate),
+  );
+  return entry ? normalizedSubstantiveText(entry) : "";
+};
+
+export const buildRecallQuery = (entries: any[], fallbackId: string): string => {
+  const firstSubstantive = entries.map(normalizedSubstantiveText).find(Boolean) ?? "";
+  return clipOnWordBoundary(firstSubstantive || lastSubstantiveText(entries, "assistant") || fallbackId, 90);
+};
+
+export const buildOmissionManifest = (firstId: string, lastId: string, messageCount: number, firstKeptEntryId: string, query: string): string => {
+  const manifestText = (safeQuery: string) => `SUMMARIZED entries ${firstId}..${lastId}; messages=${messageCount}; vcc_recall({query:${JSON.stringify(safeQuery)}}); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}; RAW_RETAINED_TAIL starts at entry ${firstKeptEntryId || "none"}`;
+  let safeQuery = clipOnWordBoundary(query, 90);
+  while (safeQuery && manifestText(safeQuery).length > 320) {
+    safeQuery = clipOnWordBoundary(safeQuery, Math.max(0, safeQuery.lastIndexOf(" ")));
+  }
+  const manifest = manifestText(safeQuery);
+  return manifest.length <= 320
+    ? manifest
+    : `SUMMARIZED entries; messages=${messageCount}; vcc_recall({query:""}); first kept entry id none; RAW_RETAINED_TAIL starts at entry none`;
+};
+
 export const boundaryCapsule = (summarizedEntries: any[], retainedEntries: any[]): string => {
   const rawTail = retainedEntries.slice(0, 30).map(textFromMessage).join("\n").slice(-6_000);
   const references = [...rawTail.matchAll(/\b(?:this|that|these|those|it|they|above|below|former|latter)\b[^\n.!?]{0,90}/gi)]
@@ -359,9 +398,8 @@ export const boundaryCapsule = (summarizedEntries: any[], retainedEntries: any[]
   const prior = summarizedEntries.slice(-30).map(textFromMessage).join("\n").slice(-6_000);
   const paths = [...prior.matchAll(/(?:\/[^\s\"'<>]+|(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]+)/g)].map((m) => m[0]);
   const latestPath = paths.at(-1);
-  const lastUser = [...summarizedEntries].reverse().find((entry) => entry.type === "message" && entry.message?.role === "user");
   const lastAssistant = [...summarizedEntries].reverse().find((entry) => entry.type === "message" && entry.message?.role === "assistant");
-  const task = textFromMessage(lastUser ?? lastAssistant).replace(/\s+/g, " ").trim();
+  const task = lastSubstantiveText(summarizedEntries, "user") || lastSubstantiveText(summarizedEntries, "assistant");
   const assistantText = textFromMessage(lastAssistant ?? {}).replace(/\s+/g, " ").trim();
   const approach = assistantText.slice(0, 120);
   const items = [
@@ -389,10 +427,9 @@ const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, aft
   const firstId = summarizedEntries.find((entry) => entry.id)?.id ?? "unknown";
   const lastId = summarizedEntries.at(-1)?.id ?? firstId;
   const messageCount = summarizedEntries.filter((entry) => entry.type === "message").length;
-  const firstText = textFromMessage(summarizedEntries.find((entry) => entry.type === "message") ?? {}).replace(/\s+/g, " ").trim();
-  const recallQuery = firstText.slice(0, 90) || firstId;
+  const recallQuery = buildRecallQuery(summarizedEntries, firstId);
   const boundary = `summarized entries ${firstId}..${lastId} (${messageCount} messages); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}`;
-  const manifest = capWithOverflow(`SUMMARIZED entries ${firstId}..${lastId}; messages=${messageCount}; vcc_recall({query:${JSON.stringify(recallQuery)}}); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}; RAW_RETAINED_TAIL starts at entry ${firstKeptEntryId || "none"}`, 320);
+  const manifest = buildOmissionManifest(firstId, lastId, messageCount, firstKeptEntryId, recallQuery);
   sections["Omission Manifest"] = manifest;
   sections["Boundary Continuity"] = boundaryCapsule(summarizedEntries, branchEntries.slice(keptIdx));
   sections["Where To Look"] = renderWhereToLook(boundary, summarizedEntries);

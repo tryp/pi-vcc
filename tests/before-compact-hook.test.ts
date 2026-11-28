@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach, afterEach, beforeAll, afterAll } fr
 import { existsSync, unlinkSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { registerBeforeCompactHook, PI_VCC_COMPACT_INSTRUCTION, getLastCompactionStats, formatCompactionStats, buildOwnCut, applyTailBudget, MAX_SMART_TAIL_TOKENS, OVERSIZED_TAIL_FACTOR, MIN_COMPACTION_SOURCE_MESSAGES } from "../src/hooks/before-compact";
+import { registerBeforeCompactHook, PI_VCC_COMPACT_INSTRUCTION, getLastCompactionStats, formatCompactionStats, buildOwnCut, applyTailBudget, MAX_SMART_TAIL_TOKENS, OVERSIZED_TAIL_FACTOR, MIN_COMPACTION_SOURCE_MESSAGES, boundaryCapsule, buildRecallQuery, buildOmissionManifest } from "../src/hooks/before-compact";
 
 let tmpDir: string;
 let CONFIG_PATH: string;
@@ -255,13 +255,45 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(getLastCompactionStats()).toMatchObject({ reason: "manual", willRetry: false });
   });
 
+  test("recall manifest skips delivery-first text and keeps long query payload valid JSON", () => {
+    const delivery = msg("m1", "user", "New intercom message above.");
+    const substantive = msg("m2", "user", "Please inspect the deployment result and explain the next steps carefully.");
+    const entries = [delivery, substantive];
+    const query = buildRecallQuery(entries, "m1");
+    expect(query).toBe("Please inspect the deployment result and explain the next steps carefully.");
+
+    const longQuery = `${query} ${"additional context ".repeat(20)}`;
+    const manifest = buildOmissionManifest("m1", "m2", 2, "m3", longQuery);
+    const payload = manifest.match(/vcc_recall\(\{query:(.*?)\}\)/)?.[1];
+    expect(manifest.length).toBeLessThanOrEqual(320);
+    expect(payload).toBeDefined();
+    const parsedQuery = JSON.parse(payload!);
+    expect(parsedQuery).toStartWith(query);
+    expect(parsedQuery.length).toBeLessThanOrEqual(90);
+    expect(parsedQuery).not.toMatch(/\s$/);
+
+    const oldManifest = `SUMMARIZED entries m1..m2; messages=2; vcc_recall({query:${JSON.stringify("New intercom message above.")}}); first kept entry id m3; RAW_RETAINED_TAIL starts at entry m3`;
+    const newManifest = buildOmissionManifest("m1", "m2", 2, "m3", query);
+    expect(oldManifest).toContain('vcc_recall({query:"New intercom message above."})');
+    expect(newManifest).toContain('vcc_recall({query:"Please inspect the deployment result and explain the next steps carefully."})');
+  });
+
+  test("Boundary Continuity Pending task skips a delivery-shaped last user message", () => {
+    const capsule = boundaryCapsule([
+      msg("task", "user", "Please investigate why the service restarted unexpectedly."),
+      msg("delivery", "user", "New intercom message above. A teammate replied."),
+    ], []);
+    expect(capsule).toContain("Pending task: Please investigate why the service restarted unexpectedly.");
+    expect(capsule).not.toContain("Pending task: New intercom message above");
+  });
+
   test("Where To Look carries job, sidecar, and child transcript keys from the summarized range", () => {
     setConfig({ debug: false, overrideDefaultCompaction: false });
     const { pi, invokeBefore } = createMockPi();
     registerBeforeCompactHook(pi);
 
     const entries = [
-      msg("m1", "user", "inspect these results"),
+      msg("m1", "user", "Please inspect results and report findings."),
       {
         id: "m2",
         type: "message",
@@ -293,7 +325,7 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(summary).toContain("/home/dev/.pi/agent/sessions/run-9/session.jsonl");
     expect(summary).toContain("/home/dev/.pi/worktree-checkouts/worker-9");
     expect(summary).toContain("[Omission Manifest]");
-    expect(summary).toContain('SUMMARIZED entries m1..m2-worktree; messages=6; vcc_recall({query:"inspect these results"})');
+    expect(summary).toContain('SUMMARIZED entries m1..m2-worktree; messages=6; vcc_recall({query:"Please inspect results and report findings."})');
     expect(summary).toContain("RAW_RETAINED_TAIL starts at entry m3");
     expect(summary).toContain("[Boundary Continuity]");
     expect(summary).toContain("Dependencies referenced only in summarized text: uncertain");
