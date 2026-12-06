@@ -50,10 +50,99 @@ const briefOf = (text: string): string => {
   return text.slice(idx + SEPARATOR.length).trim();
 };
 
+/**
+ * `[Outstanding Context]` carries unresolved work forward. An item leaves the
+ * section for exactly two reasons: a later cycle records it resolved, or it is
+ * older than `OUTSTANDING_MAX_ITEMS` and falls off the end of the list.
+ *
+ * This section used to be fresh-only, on the theory that a stale blocker is
+ * worse than a missing one. The corpus says otherwise: across 60 multi-cycle
+ * sessions the section vanished between consecutive cycles 79 times, and the
+ * extractor only ever sees the last 30 blocks, so an unresolved task declared
+ * earlier had no route into the next summary at all. The section is the only
+ * one meant to carry outstanding work, so dropping it silently is the larger
+ * error. There is deliberately no age-out: the item cap already bounds the
+ * section, and an age-out would need the carry count persisted through the
+ * rendered text, which makes the summary's own prose load-bearing state.
+ */
+export const OUTSTANDING_MAX_ITEMS = 8;
+/** The marker `build-sections` writes ahead of a line that records completion. */
+const RESOLVED_MARKER = "[resolved]";
+
+interface CarriedOutstandingItem {
+  text: string;
+}
+
+const parseOutstandingItems = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("- "))
+    .map((line) => line.slice(2).trim())
+    .filter(Boolean);
+
+/** The comparison key: whitespace and bullet noise removed, case folded. */
+const outstandingKey = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+/** The subject an item is about: its first few words, which survive restatement. */
+const outstandingSubject = (text: string): string =>
+  outstandingKey(text).split(" ").slice(0, 6).join(" ");
+
+const mergeOutstandingItems = (prev: string, fresh: string): string => {
+  const carried = new Map<string, CarriedOutstandingItem>();
+  for (const item of parseOutstandingItems(prev)) {
+    const key = outstandingKey(item);
+    if (!carried.has(key)) carried.set(key, { text: item });
+  }
+
+  const freshItems = parseOutstandingItems(fresh);
+  const resolutions = freshItems
+    .filter((item) => item.startsWith(RESOLVED_MARKER))
+    .map((item) => outstandingKey(item.slice(RESOLVED_MARKER.length)));
+
+  // A resolution retires every carried item it names. Matching on the carried
+  // item's subject rather than whole-line equality is what lets a restated
+  // resolution ("landed as 3106af0") retire the blocker it was written about.
+  for (const resolution of resolutions) {
+    for (const key of [...carried.keys()]) {
+      const subject = outstandingSubject(key);
+      if (subject && resolution.includes(subject)) carried.delete(key);
+    }
+  }
+
+  const outstanding = freshItems.filter((item) => !item.startsWith(RESOLVED_MARKER));
+  const merged: string[] = [...outstanding];
+  const freshKeys = new Set(outstanding.map(outstandingKey));
+  for (const [key, record] of carried) {
+    if (freshKeys.has(key)) continue;
+    merged.push(record.text);
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const item of merged) {
+    const key = outstandingKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+  // Keep the newest items when over the cap: the item that falls off should be
+  // the oldest, not the one just discovered.
+  const capped = deduped.length > OUTSTANDING_MAX_ITEMS
+    ? deduped.slice(-OUTSTANDING_MAX_ITEMS)
+    : deduped;
+  return capped.length ? `[Outstanding Context]\n${capped.map((item) => `- ${item}`).join("\n")}` : "";
+};
+
 /** Merge a header section */
 const mergeHeaderSection = (header: string, prev: string, fresh: string): string => {
-  // Outstanding Context is volatile -- always use fresh only.
-  if (header === "Outstanding Context") return fresh;
+  // Outstanding Context survives until an item is recorded resolved or ages
+  // out; see `mergeOutstandingItems` for why fresh-only lost work.
+  if (header === "Outstanding Context") {
+    if (!prev) return fresh;
+    if (!fresh) return mergeOutstandingItems(prev, "");
+    return mergeOutstandingItems(prev, fresh);
+  }
   // These live pointers are refreshed when available, but survive a compaction
   // whose cut does not produce a replacement pointer.
   if (header === "Resume Point" || header === "Where To Look") return fresh || prev;
@@ -242,7 +331,13 @@ const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBl
   const blocks = filterNoise(normalize(input.messages));
   const briefBlocks = options.briefBlocksFor?.(blocks);
   const data = buildSections({ blocks, briefBlocks, fileOps: input.fileOps });
-  let fresh = formatSummary(data, { capBriefTranscript: options.capFreshBrief ?? true });
+  const hasPredecessor = Boolean(input.previousSummary);
+  let fresh = formatSummary(data, {
+    capBriefTranscript: options.capFreshBrief ?? true,
+    // The merge pass consumes `[resolved]` markers; a first summary has no
+    // predecessor, so it renders without them.
+    keepResolutionMarkers: hasPredecessor,
+  });
   const additional = Object.entries(input.additionalHeaderSections ?? {})
     .filter(([, body]) => typeof body === "string" && body.trim())
     .map(([name, body]) => `[${name}]\n${body!.trim()}`);
@@ -259,7 +354,13 @@ const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBl
     : undefined;
   const merged = prev ? mergePrevious(prev, fresh, { preserveFreshBrief: options.preserveFreshBriefOnMerge }) : fresh;
   if (!merged) return "";
-  return wrapLongLines(merged + SEPARATOR + RECALL_NOTE);
+  // Markers are merge instructions; they must not reach the model as prose.
+  const withoutMarkers = merged
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith(`- ${RESOLVED_MARKER}`))
+    .join("\n");
+  const cleaned = withoutMarkers === merged ? merged : withoutMarkers;
+  return wrapLongLines(cleaned + SEPARATOR + RECALL_NOTE);
 };
 
 export const compile = (input: CompileInput): string =>

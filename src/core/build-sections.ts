@@ -15,6 +15,19 @@ export interface BuildSectionsInput {
   fileOps?: FileOps;
 }
 
+/**
+ * A line that records work as finished. `Outstanding Context` retires an item
+ * only when a later cycle says it is done, so the extractor has to surface
+ * those lines too -- otherwise the section can only ever grow.
+ *
+ * The marker is internal: `format.ts` drops `[resolved]` lines at render time
+ * (a summary with no predecessor has nothing to retire), and `summarize.ts`
+ * consumes them during merge.
+ */
+export const RESOLVED_MARKER = "[resolved]";
+const RESOLVED_RE =
+  /\b(?:resolved|fixed|closed|landed|completed|no longer (?:blocked|failing|broken)|green now)\b/i;
+
 const BLOCKER_RE =
   /\b(fail(ed|s|ure|ing)?|broken|cannot|can't|won't work|does not work|doesn't work|still (broken|failing|wrong)|blocked|blocker|not (fixed|resolved|working)|crash(es|ed|ing)?)\b/i;
 
@@ -39,7 +52,17 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
 
     if (b.kind === "assistant" || b.kind === "user" || b.kind === "custom") {
       for (const line of nonEmptyLines(b.text)) {
-        if (!BLOCKER_RE.test(line)) continue;
+        if (!BLOCKER_RE.test(line)) {
+          // A resolution is recorded so the next merge can retire the item it
+          // refers to; it is never rendered as outstanding work. Unlike a
+          // blocker, a resolution is usually a lowercase declarative ("lane13
+          // landed on master"), so the sentence-start guard does not apply.
+          if (RESOLVED_RE.test(line) && line.length >= 15 && !/^\s*[-*+>]\s/.test(line)) {
+            const resolved = `${RESOLVED_MARKER} ${clipSentence(line, 150)}`;
+            if (!items.includes(resolved)) items.push(resolved);
+          }
+          continue;
+        }
         if (line.length < 15) continue;
         // Skip continuation fragments (sub-bullets, parentheticals, dangling clauses)
         if (/^\s*[-*+>]\s/.test(line)) continue;

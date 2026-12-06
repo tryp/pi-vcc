@@ -55,13 +55,51 @@ describe("compile", () => {
     expect(r).toContain("Next step");
   });
 
-  it("outstanding context is volatile (fresh only)", () => {
+  it("outstanding context survives a cycle with no fresh item", ()  => {
+    // The corpus case: across 60 multi-cycle sessions the section vanished
+    // between consecutive cycles 79 times, because it was fresh-only while its
+    // extractor only reads the last 30 blocks. An unresolved item now survives.
     const previousSummary = "[Outstanding Context]\n- old blocker\n\n---\n\n[user]\nhi";
     const r = compile({
       previousSummary,
       messages: [userMsg("continue")],
     });
-    expect(r).not.toContain("old blocker");
+    expect(r).toContain("[Outstanding Context]");
+    expect(r).toContain("- old blocker");
+  });
+
+  it("an outstanding item leaves when a later cycle records it resolved", () => {
+    const previousSummary = "[Outstanding Context]\n- land lane-13 blocking on review\n\n---\n\n[user]\nhi";
+    const r = compile({
+      previousSummary,
+      messages: [userMsg("land lane-13 blocking on review — resolved, merged as 3106af0")],
+    });
+    // The resolution is still quoted in the goal and the brief; what must not
+    // survive is the entry in [Outstanding Context].
+    const section = r.split("[Outstanding Context]\n")[1]?.split("\n\n---")[0] ?? "";
+    expect(section).not.toContain("land lane-13 blocking on review");
+    expect(r).not.toContain("[resolved]");
+  });
+
+  it("an unresolved item survives every cycle without being re-reported", () => {
+    // No age-out: the item cap bounds the section, and an unresolved blocker
+    // does not become less true because the extractor's 30-block window moved
+    // past it.
+    let summary = "[Outstanding Context]\n- deploy gate is red\n\n---\n\n[user]\nstart";
+    for (let cycle = 0; cycle < 10; cycle += 1) {
+      summary = compile({ previousSummary: summary, messages: [userMsg("nothing to report")] });
+    }
+    expect(summary).toContain("deploy gate is red");
+  });
+
+  it("outstanding context keeps at most eight items, newest last", () => {
+    const items = Array.from({ length: 12 }, (_, index) => `- item ${index}`).join("\n");
+    const previousSummary = `[Outstanding Context]\n${items}\n\n---\n\n[user]\nhi`;
+    const r = compile({ previousSummary, messages: [userMsg("continue")] });
+    const section = r.split("[Outstanding Context]\n")[1]?.split("\n\n---")[0] ?? "";
+    const lines = section.split("\n").filter((line) => line.startsWith("- "));
+    expect(lines.length).toBeLessThanOrEqual(8);
+    expect(lines.at(-1)).toBe("- item 11");
   });
 
   it("caps long brief transcript with proportional rolling window", () => {

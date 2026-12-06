@@ -333,6 +333,100 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(whereToLook.length + "[Where To Look]\n".length).toBeLessThanOrEqual(1_200);
   });
 
+  test("live job ids are ranked ahead of terminal ones in the pointer block", () => {
+    // The corpus defect: the block was window-ordered and capped at five, so a
+    // summary carried five already-terminal ids while dropping the one live job.
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+
+    const listing = (lines: string[]) =>
+      msg("listing", "toolResult", ["Background Jobs:", ...lines].join("\n"));
+    const entries = [
+      msg("m1", "user", "keep going"),
+      listing([
+        "tmux-9-1: make land BRANCH=a - ❌ failed",
+        "tmux-9-2: make land BRANCH=b - ✅ completed",
+        "tmux-9-3: make land BRANCH=c - ▶ running (4s)",
+        "tmux-9-4: make land BRANCH=d - ◐ running (9m)",
+        "tmux-9-5: make land BRANCH=e - ❌ failed",
+        "tmux-9-6: make land BRANCH=f - ✅ completed",
+      ]),
+      msg("m2", "user", "continue"),
+      msg("m3", "assistant", "done"),
+    ];
+    const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "manual", willRetry: false }));
+    const whereToLook = result.compaction.summary.split("[Where To Look]\n")[1]?.split("\n\n---\n\n")[0] ?? "";
+    const jobsLine = whereToLook.split("\n").find((line: string) => line.startsWith("Job ids: ")) ?? "";
+    const ids = jobsLine.replace("Job ids: ", "").split(", ");
+    expect(ids.slice(0, 2)).toEqual(["tmux-9-3", "tmux-9-4"]);
+    expect(ids.length).toBeLessThanOrEqual(5);
+  });
+
+  test("a job the newest listing calls terminal is not ranked as live", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const entries = [
+      msg("m1", "user", "keep going"),
+      msg("earlier-listing", "toolResult", "Background Jobs:\ntmux-9-7: make land - ◐ running (3s)"),
+      msg("later-listing", "toolResult", "Background Jobs:\ntmux-9-7: make land - ✅ completed"),
+      msg("m2", "user", "continue"),
+      msg("m3", "assistant", "done"),
+    ];
+    const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "manual", willRetry: false }));
+    const whereToLook = result.compaction.summary.split("[Where To Look]\n")[1]?.split("\n\n---\n\n")[0] ?? "";
+    const jobsLine = whereToLook.split("\n").find((line: string) => line.startsWith("Job ids: ")) ?? "";
+    // Still pointed at (it is a real id), but the cap did not spend a live slot
+    // on it: there is no live id here, so the "omitted by the pointer cap" note
+    // must not appear.
+    expect(jobsLine).toContain("tmux-9-7");
+    expect(whereToLook).not.toContain("omitted by the pointer cap");
+  });
+
+  test("the pointer cap admits how many live ids it dropped", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const live = Array.from({ length: 7 }, (_, index) => `tmux-9-${index + 1}: make land - ◐ running (${index + 1}m)`);
+    const entries = [
+      msg("m1", "user", "keep going"),
+      msg("listing", "toolResult", ["Background Jobs:", ...live].join("\n")),
+      msg("m2", "user", "continue"),
+      msg("m3", "assistant", "done"),
+    ];
+    const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "manual", willRetry: false }));
+    const whereToLook = result.compaction.summary.split("[Where To Look]\n")[1]?.split("\n\n---\n\n")[0] ?? "";
+    expect(whereToLook).toContain("2 more live job id(s) omitted by the pointer cap");
+  });
+
+  test("liveness telemetry identifies a live job even when nothing listed it", () => {
+    // The incident's compaction ran without a recent `jobs list` in range; the
+    // only evidence of the live job was pi-tau's heartbeat/terminal telemetry.
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const liveness = (jobId: string, event: string) => ({
+      id: `liveness-${jobId}-${event}`,
+      type: "custom",
+      customType: "background-job-liveness",
+      data: { schemaVersion: 1, event, jobId, status: "pending" },
+    });
+    const entries = [
+      msg("m1", "user", "keep going"),
+      liveness("tmux-9-1", "heartbeat"),
+      liveness("tmux-9-2", "heartbeat"),
+      liveness("tmux-9-1", "terminal"),
+      msg("m2", "user", "continue"),
+      msg("m3", "assistant", "done"),
+    ];
+    const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "manual", willRetry: false }));
+    const whereToLook = result.compaction.summary.split("[Where To Look]\n")[1]?.split("\n\n---\n\n")[0] ?? "";
+    const jobsLine = whereToLook.split("\n").find((line: string) => line.startsWith("Job ids: ")) ?? "";
+    const ids = jobsLine.replace("Job ids: ", "").split(", ");
+    expect(ids[0]).toBe("tmux-9-2");
+  });
+
   test("Where To Look keeps its 1,200-character cap and oldest pointers first", () => {
     setConfig({ debug: false, overrideDefaultCompaction: false });
     const { pi, invokeBefore } = createMockPi();

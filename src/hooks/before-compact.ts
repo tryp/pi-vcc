@@ -256,6 +256,72 @@ const collectJobIds = (value: any, ids: string[], depth = 0) => {
   }
 };
 
+/**
+ * Live job ids as of the cut, read from what the transcript already recorded.
+ *
+ * Two sources, both plain session entries, so this hook stays independent of
+ * the background extension:
+ *
+ * * pi-tau's `jobs list` output, one line per job: `<jobId>: <cmd> - <status>`.
+ *   `◐ running` and `▶ running` are the live states.
+ * * pi-tau's `background-job-liveness` telemetry, one `heartbeat` per interval
+ *   and one `terminal` at the end. A job with a heartbeat and no terminal
+ *   before the cut is live. This covers the case the listing cannot: a session
+ *   that never listed jobs.
+ *
+ * Both sources are folded in document order, so the newest observation of a
+ * job wins. Reading "any source ever said running" would re-introduce the
+ * carry-over bug this function exists to fix: a job that finished an hour
+ * before the cut must not be ranked as live.
+ */
+const JOBS_LIST_LINE = /^((?:tmux|job)-\d+-[\w-]+): .* - (◐ running|▶ running|✅ completed|❌ failed|🛑 killed)/gm;
+
+const applyListing = (text: string, live: string[]): void => {
+  for (const match of text.matchAll(JOBS_LIST_LINE)) {
+    const id = match[1];
+    const isLive = match[2].startsWith("◐") || match[2].startsWith("▶");
+    const at = live.indexOf(id);
+    if (isLive) {
+      if (at < 0) live.push(id);
+    } else if (at >= 0) {
+      live.splice(at, 1);
+    }
+  }
+};
+
+const applyLiveness = (
+  data: Record<string, unknown> | undefined,
+  live: string[],
+): void => {
+  if (!data) return;
+  const id = data.jobId;
+  if (typeof id !== "string" || !id) return;
+  const event = data.event;
+  const at = live.indexOf(id);
+  if (event === "terminal") {
+    if (at >= 0) live.splice(at, 1);
+    return;
+  }
+  if ((event === "heartbeat" || event === "heartbeat_cap_reached") && at < 0) {
+    live.push(id);
+  }
+};
+
+const collectLiveJobIds = (entries: any[]): string[] => {
+  const live: string[] = [];
+  for (const entry of entries) {
+    const customType = entry?.customType;
+    if (customType === "background-job-liveness") {
+      applyLiveness(entry?.data, live);
+      continue;
+    }
+    for (const text of textFromEntry(entry)) {
+      if (text.startsWith("Background Jobs:")) applyListing(text, live);
+    }
+  }
+  return live;
+};
+
 const collectWhereToLookPointers = (entries: any[]) => {
   const jobs: string[] = [];
   const sourcePointers: string[] = [];
@@ -295,10 +361,10 @@ const collectWhereToLookPointers = (entries: any[]) => {
       }
     }
   }
-  return { jobs, sources: sourcePointers, children };
+  return { jobs, live: collectLiveJobIds(entries), sources: sourcePointers, children };
 };
 
-const renderWhereToLook = (boundary: string, entries: any[]): string => {
+export const renderWhereToLook = (boundary: string, entries: any[]): string => {
   const lines = [`${boundary}.`.slice(0, WHERE_TO_LOOK_MAX_CHARS)];
   const pointers = collectWhereToLookPointers(entries);
   const append = (label: string, values: string[], limit: number) => {
@@ -310,7 +376,24 @@ const renderWhereToLook = (boundary: string, entries: any[]): string => {
     }
     if (included.length) lines.push(`${label}: ${included.join(", ")}`);
   };
-  append("Job ids", pointers.jobs, MAX_JOB_POINTERS);
+  // The block used to be purely window-ordered and capped at five, so a summary
+  // carried whichever ids appeared first in the summarized range -- on the
+  // corpus, all five were already terminal while the one live job was dropped.
+  // Live ids go first; the rest are labelled as history so the list is not read
+  // as a live set.
+  const liveSet = new Set(pointers.live);
+  const historical = pointers.jobs.filter((id) => !liveSet.has(id));
+  const ordered = [...pointers.live, ...historical];
+  append("Job ids", ordered, MAX_JOB_POINTERS);
+  if (pointers.live.length) {
+    const shownLive = ordered.slice(0, MAX_JOB_POINTERS).filter((id) => liveSet.has(id));
+    const droppedLive = pointers.live.filter((id) => !shownLive.includes(id));
+    if (droppedLive.length) {
+      // Silence here is how the omission went unnoticed: the block looked
+      // complete. Say how many live ids the cap pushed out.
+      lines.push(`(${droppedLive.length} more live job id(s) omitted by the pointer cap)`);
+    }
+  }
   append("Context source ids", pointers.sources, MAX_SOURCE_POINTERS);
   const childPaths: string[] = [];
   for (const path of pointers.children.slice(0, MAX_CHILD_POINTERS)) {

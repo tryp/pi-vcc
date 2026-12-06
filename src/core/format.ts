@@ -1,4 +1,5 @@
 import type { SectionData } from "../sections";
+import { RESOLVED_MARKER } from "./build-sections";
 
 const section = (title: string, items: string[]): string => {
   if (items.length === 0) return "";
@@ -57,15 +58,30 @@ export const RECALL_NOTE =
 
 export interface FormatSummaryOptions {
   capBriefTranscript?: boolean;
+  /**
+   * Keep `[resolved]` marker lines in `[Outstanding Context]`.
+   *
+   * A marker is a message to the *next* merge, not to the reader: it says the
+   * item it names is done. A summary with no predecessor has nothing to
+   * retire, so the markers are dropped and the section shows only live work.
+   * `compile` keeps them for its merge pass and strips them from the result.
+   */
+  keepResolutionMarkers?: boolean;
 }
 
 export const formatSummary = (data: SectionData, options: FormatSummaryOptions = {}): string => {
   const capBriefTranscript = options.capBriefTranscript ?? true;
+  // `[resolved]` lines exist so a later merge can retire the item they refer to.
+  // With no predecessor there is nothing to retire, and showing the marker
+  // would present a completed item as outstanding work.
+  const outstanding = options.keepResolutionMarkers
+    ? data.outstandingContext
+    : data.outstandingContext.filter((line) => !line.trimStart().startsWith(RESOLVED_MARKER));
   const headerParts = [
     section("Session Goal", data.sessionGoal),
     section("Files And Changes", data.filesAndChanges),
     section("Commits", data.commits),
-    section("Outstanding Context", data.outstandingContext),
+    section("Outstanding Context", outstanding),
     section("User Preferences", data.userPreferences),
   ].filter(Boolean);
 
