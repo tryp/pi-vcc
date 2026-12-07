@@ -16,6 +16,12 @@ export interface CompileInput {
   previousSummary?: string;
   fileOps?: FileOps;
   additionalHeaderSections?: Partial<Record<"Resume Point" | "Where To Look", string>>;
+  /**
+   * Session-global `#N` index per message position, parallel to `messages`.
+   * A missing entry renders no ref (fail-closed). Omitted -> legacy positional
+   * numbering, which is wrong for anything but a first-cycle summary.
+   */
+  sourceIndices?: Array<number | undefined>;
 }
 
 export interface RankedCompileInput extends CompileInput {
@@ -27,28 +33,42 @@ const HEADER_NAMES = ["Session Goal", "Open Tasks", "Files And Changes", "Commit
 const SEPARATOR = "\n\n---\n\n";
 
 /** Extract a named section from summary text */
-const sectionOf = (text: string, header: string): string => {
-  const tag = `[${header}]`;
-  const start = text.indexOf(tag);
+/**
+ * Header area and brief transcript.
+ *
+ * A header section is a bare `[Title Case]` line in the area before the first
+ * separator, followed by lines up to the next blank line. Sections are joined
+ * by blank lines and contain none of their own.
+ *
+ * The distinction matters because the brief's blocks are `[user]` /
+ * `[assistant]`, and a transcript line can *begin* with `[Some Title]` and
+ * continue. Searching the whole text for `[Header]` therefore let a transcript
+ * line be read as that section and copied into the header area on every merge,
+ * where it then persisted forever. Without a leading header line the whole text
+ * is the brief; a headers-only summary (no separator) has no brief.
+ */
+const HEADER_LINE_RE = /^\[[A-Z][^\]\n]*\]$/;
+
+const splitSummary = (text: string): { head: string; brief: string } => {
+  const firstLine = text.split("\n", 1)[0] ?? "";
+  if (!HEADER_LINE_RE.test(firstLine)) return { head: "", brief: text.trim() };
+  const idx = text.indexOf(SEPARATOR);
+  if (idx < 0) return { head: text, brief: "" };
+  return { head: text.slice(0, idx), brief: text.slice(idx + SEPARATOR.length).trim() };
+};
+
+/** Extract a named section from summary text */
+export const sectionOf = (text: string, header: string): string => {
+  const lines = splitSummary(text).head.split("\n");
+  const start = lines.indexOf(`[${header}]`);
   if (start < 0) return "";
-  const after = text.slice(start);
-  // Find next section header or separator
-  const nextSection = HEADER_NAMES
-    .filter((h) => h !== header)
-    .map((h) => after.indexOf(`[${h}]`))
-    .filter((n) => n > 0);
-  const nextSep = after.indexOf("\n\n---\n\n");
-  const candidates = [...nextSection, ...(nextSep > 0 ? [nextSep] : [])].sort((a, b) => a - b);
-  const end = candidates[0];
-  return (end ? after.slice(0, end) : after).trim();
+  let end = start + 1;
+  while (end < lines.length && lines[end].trim() !== "") end++;
+  return lines.slice(start, end).join("\n").trim();
 };
 
 /** Extract the brief transcript part (everything after ---) */
-const briefOf = (text: string): string => {
-  const idx = text.indexOf(SEPARATOR);
-  if (idx < 0) return "";
-  return text.slice(idx + SEPARATOR.length).trim();
-};
+export const briefOf = (text: string): string => splitSummary(text).brief;
 
 /**
  * `[Outstanding Context]` carries unresolved work forward. An item leaves the
@@ -191,6 +211,35 @@ const stampCarriedSnapshot = (section: string): string => {
   return lines.join("\n");
 };
 
+const COMMITS_CAP = 8;
+const COMMIT_HASH_RE = /^- [0-9a-f]{7,12}: /;
+const bareCommit = (line: string): string => line.replace(COMMIT_HASH_RE, "- ");
+
+/**
+ * One line per commit, first-seen order.
+ *
+ * A hashless line is the same commit as a hashed line with its message -- one
+ * side did not capture the hash -- so keep the hashed one, in the earlier
+ * line's place. Plain line dedup cannot see that: the two lines differ, so
+ * both survived, and `slice(-CAP)` then dropped the hashed form whenever the
+ * hashless one was older.
+ */
+const dedupCommitLines = (lines: string[]): string[] => {
+  const out: string[] = [];
+  for (const line of lines) {
+    if (out.includes(line)) continue;
+    const bare = bareCommit(line);
+    if (COMMIT_HASH_RE.test(line)) {
+      const hashless = out.findIndex((o) => o === bare);
+      if (hashless >= 0) out[hashless] = line;
+      else out.push(line);
+    } else if (!out.some((o) => bareCommit(o) === bare)) {
+      out.push(line);
+    }
+  }
+  return out;
+};
+
 const mergeHeaderSection = (header: string, prev: string, fresh: string): string => {
   // Open Tasks is a snapshot of live state, not a log. The newest list wins
   // wholesale: merging two snapshots yields a list that never existed, and
@@ -220,8 +269,10 @@ const mergeHeaderSection = (header: string, prev: string, fresh: string): string
   const isClean = (l: string) => l.startsWith("- ") && !l.includes("<skill") && !l.includes("</skill");
   const prevLines = prev.split("\n").filter(isClean);
   const freshLines = fresh.split("\n").filter(isClean);
-  const combined = [...new Set([...prevLines, ...freshLines])];
-  const CAP = header === "Session Goal" ? 8 : header === "Commits" ? 8 : 15;
+  const combined = header === "Commits"
+    ? dedupCommitLines([...prevLines, ...freshLines])
+    : [...new Set([...prevLines, ...freshLines])];
+  const CAP = header === "Session Goal" ? 8 : header === "Commits" ? COMMITS_CAP : 15;
   const capped = combined.length > CAP ? combined.slice(-CAP) : combined;
   if (capped.length === 0) return "";
   return `[${header}]\n${capped.join("\n")}`;
@@ -360,7 +411,12 @@ const mergePrevious = (prev: string, fresh: string, options: { preserveFreshBrie
   const headers = HEADER_NAMES
     .map((header) => {
       const freshSec = sectionOf(fresh, header);
-      const prevSec = sectionOf(prev, header);
+      // The stored summary went through wrapLongLines; rejoin each item's
+      // indented continuation lines so the per-section merges, which read only
+      // "- " lines, see whole items. Without this a long Session Goal item lost
+      // its tail at every merge -- measured: a 150-char goal came back cut at
+      // "keep the retry".
+      const prevSec = sectionOf(prev, header).replace(/\n[ \t]+(?=\S)/g, " ");
       return mergeHeaderSection(header, prevSec, freshSec);
     })
     .filter(Boolean);
@@ -390,7 +446,7 @@ interface CompileWithBriefBlocksOptions {
 }
 
 const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBlocksOptions = {}): string => {
-  const blocks = filterNoise(normalize(input.messages));
+  const blocks = filterNoise(normalize(input.messages, input.sourceIndices));
   const briefBlocks = options.briefBlocksFor?.(blocks);
   const data = buildSections({ blocks, briefBlocks, fileOps: input.fileOps });
   const hasPredecessor = Boolean(input.previousSummary);

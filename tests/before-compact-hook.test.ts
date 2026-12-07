@@ -1523,6 +1523,40 @@ describe("registerBeforeCompactHook: custom_message reaches the summarizer", () 
     if (existsSync(DEBUG_PATH)) unlinkSync(DEBUG_PATH);
   });
 
+  test("the summary refs each selected message by its session-global #N", () => {
+    // Numbering the window from zero meant every (#N) past the first cycle
+    // resolved, through vcc_recall, to an unrelated entry. The hook now maps
+    // each selected entry id through the same counting rule recall uses. The
+    // window here starts after two summary entries, so a window-relative
+    // summary would emit #0.
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+    // A prior compaction whose summary is already in the file: the entries
+    // before it still occupy #N slots, but the smart cut starts after them, so
+    // a window-relative summary would renumber from zero.
+    const entries = [
+      msg("m0", "user", "first message ever"),
+      msg("m1", "assistant", "first answer"),
+      comp("c1", "m2"),
+      ...Array.from({ length: 4 }, (_, i) => [
+        msg(`u${i + 2}`, "user", `prompt ${i}`),
+        msg(`a${i + 2}`, "assistant", `answer ${i}`),
+      ]).flat(),
+      msg("last-u", "user", "now summarize this"),
+      msg("last-a", "assistant", "done"),
+    ];
+    const result: any = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION));
+    expect(result.cancel).toBeUndefined();
+    const summary: string = result.compaction.summary;
+    const refs = [...summary.matchAll(/\(#(\d+)\)/g)].map((m) => Number(m[1]));
+    expect(refs.length).toBeGreaterThan(0);
+    // The summarized window is u2..a2, which are global #2 and #3. A
+    // window-relative summary emitted #0 and #1 for them, and vcc_recall then
+    // resolved those to the two entries before the prior compaction.
+    expect(Math.min(...refs)).toBeGreaterThan(1);
+  });
+
   test("custom message content appears in the debug summarize-input preview", () => {
     setConfig({ debug: true, overrideDefaultCompaction: false });
     const { pi, invokeBefore } = createMockPi();

@@ -4,7 +4,7 @@ import { clip } from "./content";
 import { normalize, type NormalizableMessage } from "./normalize";
 import { renderMessage } from "./render-entries";
 import { searchEntries } from "./search-entries";
-import { type CompileInput, compile } from "./summarize";
+import { type CompileInput, briefOf, compile, sectionOf } from "./summarize";
 import { estimateTokensFromChars } from "./token-estimate";
 
 const SECTION_HEADERS = ["Session Goal", "Files And Changes", "Commits", "Outstanding Context"];
@@ -133,14 +133,16 @@ const previewOf = (messages: NormalizableMessage[], edgeCount = 3): string => {
   ].join("\n");
 };
 
+// Both counters go through the same header/brief split the merge uses. Searching
+// the whole text found a header name quoted anywhere -- including inside a brief
+// line that merely begins with one -- and the brief count cut at the first
+// separator even when no header area preceded it, so a brief-only summary read 0.
 const sectionCountOf = (summary: string): number =>
-  SECTION_HEADERS.filter((header) => summary.includes(`[${header}]`)).length;
+  SECTION_HEADERS.filter((header) => sectionOf(summary, header) !== "").length;
 
 const briefLineCountOf = (summary: string): number => {
-  const sep = "\n\n---\n\n";
-  const idx = summary.indexOf(sep);
-  if (idx < 0) return 0;
-  return summary.slice(idx + sep.length).split("\n").length;
+  const brief = briefOf(summary);
+  return brief ? brief.split("\n").length : 0;
 };
 
 const queryTermsOf = (text: string): string[] =>

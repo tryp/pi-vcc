@@ -32,7 +32,10 @@ export const filterNoise = (blocks: NormalizedBlock[]): NormalizedBlock[] => {
       if (isNoiseUserBlock(b.text)) continue;
       const cleaned = cleanUserText(b.text);
       if (!cleaned) continue;
-      out.push({ kind: "user", text: cleaned });
+      // Only the text changes: rebuild the block field by field and the #N ref
+      // (sourceIndex) is dropped, so no [user] line in the transcript carried
+      // one. The `custom` branch below always spread the block; this one did not.
+      out.push({ ...b, text: cleaned });
       continue;
     }
     if (b.kind === "custom") {

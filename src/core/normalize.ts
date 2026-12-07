@@ -34,7 +34,7 @@ const COMPACTION_SUMMARY_TEXT = (summary: string) =>
 const contentText = (content: unknown): string =>
   typeof content === "string" ? content : textOf(content as Message["content"]);
 
-const normalizeOne = (msg: NormalizableMessage, msgIndex: number): NormalizedBlock[] => {
+const normalizeOne = (msg: NormalizableMessage, msgIndex: number | undefined): NormalizedBlock[] => {
   const role = (msg as { role: string }).role;
 
   if (role === "user") {
@@ -135,5 +135,19 @@ const normalizeOne = (msg: NormalizableMessage, msgIndex: number): NormalizedBlo
   return [];
 };
 
-export const normalize = (messages: readonly NormalizableMessage[]): NormalizedBlock[] =>
-  messages.flatMap((msg, i) => normalizeOne(msg, i));
+/**
+ * Normalize messages to blocks.
+ *
+ * `sourceIndices`, when given, supplies the session-global `#N` per input
+ * position -- the same index space `vcc_recall` resolves `#N` against. A
+ * missing entry yields `sourceIndex: undefined`, which renders as no ref and
+ * never as a window-relative number: a ref that resolves to an unrelated
+ * entry is worse than no ref, because the model will call it. Omitted
+ * entirely, the legacy positional behavior is kept for callers with no index
+ * space to map into.
+ */
+export const normalize = (
+  messages: readonly NormalizableMessage[],
+  sourceIndices?: Array<number | undefined>,
+): NormalizedBlock[] =>
+  messages.flatMap((msg, i) => normalizeOne(msg, sourceIndices ? sourceIndices[i] : i));

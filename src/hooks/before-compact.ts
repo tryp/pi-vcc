@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { writeFileSync } from "fs";
 import { compileRanked } from "../core/summarize";
+import { buildGlobalIndexById, sourceIndicesFor } from "../core/global-indices";
 import type { NormalizableMessage } from "../core/normalize";
 import { parseKeepAndPrompt, PI_VCC_COMPACT_INSTRUCTION } from "../core/compact-args";
 import { DEFAULT_SETTINGS, loadSettings, type PiVccSettings } from "../core/settings";
@@ -638,6 +639,8 @@ export type OwnCutResult =
   | {
       ok: true;
       messages: any[];
+      /** Entry id per message, parallel to `messages`; maps into the `#N` space. */
+      selectedIds: (string | undefined)[];
       firstKeptEntryId: string;
       compactAll: boolean;
       keptUserTurns: number;
@@ -774,6 +777,7 @@ export function buildOwnCut(
   const compactAll = (keepFallbackToCompactAll: boolean) => ({
     ok: true as const,
     messages: liveMessages.map((e) => e.message),
+    selectedIds: liveMessages.map((e) => e.entry?.id),
     firstKeptEntryId: "",
     compactAll: true,
     keptUserTurns: 0,
@@ -802,6 +806,7 @@ export function buildOwnCut(
   return {
     ok: true,
     messages: liveMessages.slice(0, extendedCutIdx).map((e) => e.message),
+    selectedIds: liveMessages.slice(0, extendedCutIdx).map((e) => e.entry?.id),
     firstKeptEntryId: liveMessages[extendedCutIdx].entry.id,
     compactAll: false,
     keptUserTurns: userIndices.length - targetUserIdx,
@@ -885,6 +890,7 @@ export const applyTailBudget = (
   const compactAllResult = (budgetCut: BudgetCutKind): OwnCutResult => ({
     ok: true,
     messages: live.map((m) => m.message),
+    selectedIds: live.map((m) => m.entry?.id),
     firstKeptEntryId: "",
     compactAll: true,
     keptUserTurns: 0,
@@ -896,6 +902,7 @@ export const applyTailBudget = (
   const budgetResult = (idx: number, budgetCut: BudgetCutKind): OwnCutResult => ({
     ok: true,
     messages: live.slice(0, idx).map((m) => m.message),
+    selectedIds: live.slice(0, idx).map((m) => m.entry?.id),
     firstKeptEntryId: live[idx].entry.id,
     compactAll: false,
     keptUserTurns: live.slice(idx).filter((m) => m.message.role === "user").length,
@@ -1383,9 +1390,16 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
       firstKeptEntryId,
       lastCompactionEntry ? (branchEntries as any[]).indexOf(lastCompactionEntry) : -1,
     );
+    // Map each selected message to its session-global `#N`, the space
+    // vcc_recall resolves against. Without this the summary numbered its own
+    // window from zero and every ref past the first cycle retrieved an
+    // unrelated entry.
+    const globalIndexById = buildGlobalIndexById(branchEntries as any[]);
+    const sourceIndices = sourceIndicesFor(ownCut.selectedIds, globalIndexById);
     const summary = compileRanked({
       messages: agentMessages as NormalizableMessage[],
       previousSummary: preparation.previousSummary,
+      sourceIndices,
       additionalHeaderSections,
       fileOps: {
         readFiles: [...preparation.fileOps.read],

@@ -28,6 +28,16 @@ describe("buildCompactReport", () => {
     expect(report.compression.ratio).toBeGreaterThan(0);
   });
 
+  it("counts a section name quoted in the transcript as no section", () => {
+    // Both counters used the whole text: a header name quoted anywhere counted
+    // as a section (2 here against 1 real), and a brief-only summary read 0
+    // brief lines because it cut at a separator that was not there.
+    const report = buildCompactReport({
+      messages: [userMsg("Fix login bug"), assistantText("[Commits], none made yet")],
+    });
+    expect(report.after.sectionCount).toBe(1);
+  });
+
   it("marks recall probe coverage for goal and file queries", () => {
     const report = buildCompactReport({
       messages: [

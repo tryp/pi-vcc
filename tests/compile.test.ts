@@ -205,6 +205,63 @@ describe("compile", () => {
     expect(section).not.toContain("as of this cycle's task result");
   });
 
+  it("a transcript line that begins with a header name is not a section", () => {
+    // `sectionOf` searched the whole summary for "[Header]", so a brief line
+    // starting with a header name was read as that section and copied into the
+    // header area on every merge -- where it then persisted forever. Sections
+    // are now bare `[Title Case]` lines in the area before the first separator.
+    const previousSummary = [
+      "[Session Goal]", "- goal", "---", "",
+      "[user]", "[Open Tasks] is not a real section here",
+      "[assistant]", "ok",
+    ].join("\n\n");
+    const r = compile({ previousSummary, messages: [userMsg("continue")] });
+    const head = r.split("\n\n---\n\n")[0] ?? "";
+    expect(head).not.toContain("is not a real section here");
+    expect(head).toContain("[Session Goal]");
+  });
+
+  it("keeps the hashed form when the same commit is also recorded hashless", () => {
+    // Line-level dedup cannot see that "- fix the thing" and
+    // "- abc1234: fix the thing" are one commit, so both survived and the
+    // `slice(-CAP)` drop then removed the hashed form whenever the hashless one
+    // was older.
+    const previousSummary = "[Commits]\n- fix the thing\n\n---\n\n[user]\nold";
+    const r = compile({
+      previousSummary,
+      messages: [
+        { role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: { command: 'git commit -m "fix the thing"' } }], timestamp: 1 },
+        { role: "toolResult", toolName: "bash", content: "[main abc1234] fix the thing", timestamp: 2 },
+      ] as any,
+    });
+    const section = r.split("[Commits]\n")[1]?.split("\n\n")[0] ?? "";
+    const lines = section.split("\n").filter((l) => l.startsWith("- "));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toBe("- abc1234: fix the thing");
+  });
+
+  it("keeps the #N ref on a [user] block through the noise filter", () => {
+    // filterNoise rebuilt a cleaned user block field by field and dropped
+    // sourceIndex, so no [user] line in the transcript ever carried a ref while
+    // the custom branch beside it already spread the block.
+    const r = compile({ messages: [userMsg("please do the thing"), { role: "assistant", content: "ok", timestamp: 2 }] as any });
+    expect(r).toMatch(/\[user\][\s\S]*\(#\d+\)/);
+  });
+
+  it("keeps the tail of a wrapped Session Goal item through a merge", () => {
+    // The stored summary is wrapped at 120 chars, and the per-section merges
+    // read only "- " lines, so every continuation line was dropped: a long goal
+    // lost its tail at each merge. Measured: a 150-char goal came back cut at
+    // "keep the retry".
+    const goal =
+      "Please migrate the billing service from the legacy cron scheduler to the new queue workers and keep the retry semantics identical for failed invoices";
+    const first = compile({ messages: [userMsg(goal)] });
+    expect(first).toMatch(/\[Session Goal\]\n.*\n  \S/); // really wrapped
+    const r = compile({ previousSummary: first, messages: [userMsg("also update the README for the queue workers")] });
+    const section = r.split("[Session Goal]\n")[1]?.split("\n\n")[0] ?? "";
+    expect(section.replace(/\n\s+/g, " ")).toContain(goal);
+  });
+
   it("caps long brief transcript with proportional rolling window", () => {
     // Build a very long previous transcript (3000 lines, exceeds BRIEF_MAX_LINES=2000)
     const longTranscript = Array.from({ length: 3000 }, (_, i) =>
