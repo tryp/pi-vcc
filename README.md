@@ -145,7 +145,7 @@ Sections appear only when relevant — a session with no git commits won't have 
 
 | Section | Description |
 |---|---|
-| `[Session Goal]` | Initial goal + scope changes (regex-based extraction) |
+| `[Session Goal]` | Initial goal + scope changes (regex-based extraction; injected callback and job-progress notices are ignored so they cannot evict the goal) |
 | `[Files And Changes]` | Modified/created files from tool calls (capped, paths trimmed to common root) |
 | `[Commits]` | Git commits made during the session (last 8, hash + first line) |
 | `[Outstanding Context]` | Unresolved items — errors, pending questions |
@@ -193,6 +193,7 @@ Config lives at `~/.pi/agent/pi-vcc-config.json` (auto-scaffolded on first load 
 {
   "overrideDefaultCompaction": true,
   "smartKeepTail": true,
+  "keepUserTurns": 1,
   "continueAfterThresholdCompact": true,
   "debug": false
 }
@@ -200,6 +201,7 @@ Config lives at `~/.pi/agent/pi-vcc-config.json` (auto-scaffolded on first load 
 
 - **`overrideDefaultCompaction`** *(default `true`)*: when `true`, pi-vcc handles all compaction paths — `/pi-vcc`, `/compact`, and auto-threshold/overflow. Set `false` to restrict pi-vcc to `/pi-vcc` and let the rest fall through to pi core. Existing config files keep whatever value they already have.
 - **`smartKeepTail`** *(default `true`)*: when `true`, pi-vcc boosts the default `keep:1` to the largest `N` whose tail stays ≤ 20k tokens, but only when the `keep:1` tail is already small (≤ 5k tokens). Explicit `keep:N` from the user is always respected.
+- **`keepUserTurns`** *(default `1`)*: how many trailing user turns stay uncompacted when the caller passes no explicit `keep:N`. The tail is the only place an operator instruction survives verbatim — the sections hold extracted fragments, not text — so a standing brief delivered as a prompt template (which reaches the model as a user message) is gone after the first compaction with the default. Raise it when a project's rules arrive that way, or move those rules into the system prompt (`AGENTS.md`, or `.pi/APPEND_SYSTEM.md`) where compaction cannot reach them. `smartKeepTail` only grows a tail that is already below its minimum, so a value above that minimum disables the boost.
 - **`continueAfterThresholdCompact`** *(default `true`)*: when `true`, pi-vcc asks the agent to continue after a successful automatic compaction (threshold or overflow), avoiding a UX cliff where the agent stops after compaction instead of continuing the task.
 - **`debug`** *(default `false`)*: when `true`, each compaction writes detailed info to `/tmp/pi-vcc-debug.json` — message counts, cut boundary, summary preview, sections, token estimate calibration.
 

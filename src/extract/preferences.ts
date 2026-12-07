@@ -1,4 +1,5 @@
 import type { NormalizedBlock } from "../types";
+import { stripInjectedNotices } from "../core/filter-noise";
 import { clip, nonEmptyLines } from "../core/content";
 
 // Tightened patterns: require a clear preference construction, not bare keywords.
@@ -18,8 +19,14 @@ export const extractPreferences = (blocks: NormalizedBlock[]): string[] => {
   for (const b of blocks) {
     if (b.kind !== "user") continue;
 
+    // Callback and job-progress notices are injected as user turns; a preference
+    // must come from something the operator wrote, not from the agent's own
+    // scheduling chatter.
+    const text = stripInjectedNotices(b.text);
+    if (!text) continue;
+
     let perBlock = 0;
-    for (const line of nonEmptyLines(b.text)) {
+    for (const line of nonEmptyLines(text)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.length < 5) continue;
       if (trimmed.length > 200) continue;

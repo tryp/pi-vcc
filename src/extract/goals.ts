@@ -1,5 +1,6 @@
 import type { NormalizedBlock } from "../types";
 import { nonEmptyLines, clip } from "../core/content";
+import { stripInjectedNotices } from "../core/filter-noise";
 import { collapseSkillLines } from "../core/skill-collapse";
 
 const SCOPE_CHANGE_RE =
@@ -50,7 +51,12 @@ export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
 
   for (const b of blocks) {
     if (b.kind !== "user") continue;
-    const rawLines = nonEmptyLines(b.text);
+    // Callback wakes and job-progress notices arrive as user turns. Extracting
+    // goals from their bodies is what pushed real goals out of [Session Goal]
+    // (the section keeps only its last 8 lines).
+    const text = stripInjectedNotices(b.text);
+    if (!text) continue;
+    const rawLines = nonEmptyLines(text);
     const truncated = truncateAtTemplate(rawLines);
     const lines = collapseSkillLines(truncated.filter(isSubstantiveGoal))
       .map(stripLeadingBullet)
@@ -62,7 +68,7 @@ export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
       continue;
     }
 
-    const leading = b.text.slice(0, LEADING_CHARS);
+    const leading = text.slice(0, LEADING_CHARS);
     if (SCOPE_CHANGE_RE.test(leading)) {
       latestScopeChange = lines.slice(0, 3).map((l) => clip(l, MAX_GOAL_CHARS));
     } else if (TASK_RE.test(leading) && lines[0].length > 15) {

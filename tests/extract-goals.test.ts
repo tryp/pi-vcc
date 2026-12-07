@@ -83,4 +83,52 @@ describe("extractGoals", () => {
     expect(goals[0]).toContain("Fix the authentication");
     expect(goals.some((g) => g === "ok")).toBe(false);
   });
+
+  // A callback wake or the pending-callback list arrives as a user turn. Its
+  // body is agent bookkeeping; letting it through filled 59.8% of measured
+  // [Session Goal] sections with "Job progress: running 24m" lines, and the
+  // section keeps only its last 8 lines, so the real goal was evicted.
+  it("ignores a callback notice that arrives as a user turn", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "user", text: "Fix login bug" },
+      { kind: "assistant", text: "done" },
+      {
+        kind: "user",
+        text: '<callback id="cb-3" source="agent" elapsed="13m">\nJob progress: running 13m; 0 lines\ncheck land of lane11\n</callback>',
+      },
+    ];
+    expect(extractGoals(blocks)).toEqual(["Fix login bug"]);
+  });
+
+  it("ignores the pending-callback list", () => {
+    const blocks: NormalizedBlock[] = [
+      {
+        kind: "user",
+        text: '<other_callbacks_pending count="1">\ncallback cb-34 fires in 4m\n</other_callbacks_pending>',
+      },
+      { kind: "user", text: "Fix login bug" },
+    ];
+    expect(extractGoals(blocks)).toEqual(["Fix login bug"]);
+  });
+
+  it("does not treat job-progress lines as goals", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "user", text: "Fix login bug" },
+      { kind: "user", text: "Job progress: running 30m; 1 lines (0 err, 0 warn); no output growth for 12m" },
+    ];
+    expect(extractGoals(blocks)).toEqual(["Fix login bug"]);
+  });
+
+  it("keeps a real instruction that shares a turn with a callback notice", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "user", text: "Fix login bug" },
+      {
+        kind: "user",
+        text: '<callback id="cb-9">\nJob progress: running 2m\n</callback>\nActually, instead fix the signup page',
+      },
+    ];
+    const goals = extractGoals(blocks);
+    expect(goals).toContain("[Scope change]");
+    expect(goals.some((g) => g.includes("signup page"))).toBe(true);
+  });
 });

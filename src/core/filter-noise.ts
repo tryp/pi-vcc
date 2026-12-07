@@ -13,6 +13,34 @@ const NOISE_STRINGS = [
 
 const XML_WRAPPER_RE = /<(system-reminder|ide_opened_file|command-message|context-window-usage)[^>]*>[\s\S]*?<\/\1>/g;
 
+/**
+ * Notices pi injects as user turns: callback wakes and the pending-callback
+ * list. Their bodies are the agent's own scheduling bookkeeping, so they must
+ * not become goals or preferences -- a `[Session Goal]` section that absorbs
+ * them evicts the real goal, because the section keeps only its last 8 lines.
+ *
+ * Deliberately separate from XML_WRAPPER_RE: the brief transcript should still
+ * show that a callback fired, only the semantic sections must ignore it.
+ */
+const INJECTED_NOTICE_TAGS = ["callback", "other_callbacks_pending"] as const;
+const INJECTED_NOTICE_RE = new RegExp(`<(${INJECTED_NOTICE_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "g");
+
+/** Progress chatter that arrives outside a wrapper on some hosts. */
+const JOB_PROGRESS_RE = /^\s*(?:[-*+]\s*)?(?:Job progress:|no output growth)/i;
+
+/**
+ * Remove injected-notice bodies and progress chatter from a user block before
+ * goal/preference extraction. Returns "" when nothing authored by the user is
+ * left, which callers treat as "skip this block".
+ */
+export const stripInjectedNotices = (text: string): string =>
+  text
+    .replace(INJECTED_NOTICE_RE, "")
+    .split("\n")
+    .filter((line) => !JOB_PROGRESS_RE.test(line))
+    .join("\n")
+    .trim();
+
 const isNoiseUserBlock = (text: string): boolean => {
   const trimmed = text.trim();
   if (NOISE_STRINGS.some((s) => trimmed.includes(s))) return true;
