@@ -41,7 +41,16 @@ export type NormalizedBlock =
   | { kind: "user"; text: string; sourceIndex?: number }
   | { kind: "assistant"; text: string; sourceIndex?: number }
   | { kind: "tool_call"; name: string; args: Record<string, unknown>; sourceIndex?: number }
-  | { kind: "tool_result"; name: string; text: string; isError?: boolean; sourceIndex?: number }
+  /**
+   * `details` is the structured result the tool returned alongside its text.
+   * It is carried only so a state-shaped tool can be read as state: tau's
+   * `task` tool returns the whole task list in `details.tasks`, and the
+   * rendered text is a tree that the brief's result regex reduces to one
+   * matching line. Without the field the list is unrecoverable from a summary;
+   * measured over 3,000 session files, 1,720 of 1,837 compaction cuts had open
+   * tasks (median 6) and none of them survived as state.
+   */
+  | { kind: "tool_result"; name: string; text: string; isError?: boolean; details?: unknown; sourceIndex?: number }
   | { kind: "bash"; command: string; output: string; exitCode: number | undefined; sourceIndex?: number }
   /**
    * An extension-injected message: a subagent notification, an intercom ask, a

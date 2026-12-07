@@ -22,7 +22,7 @@ export interface RankedCompileInput extends CompileInput {
   ranking?: BriefRankingOptions;
 }
 
-const HEADER_NAMES = ["Session Goal", "Files And Changes", "Commits", "Outstanding Context", "User Preferences", "Resume Point", "Where To Look"];
+const HEADER_NAMES = ["Session Goal", "Open Tasks", "Files And Changes", "Commits", "Outstanding Context", "User Preferences", "Resume Point", "Where To Look"];
 
 const SEPARATOR = "\n\n---\n\n";
 
@@ -170,7 +170,34 @@ const mergeOutstandingItems = (prev: string, fresh: string): string => {
 };
 
 /** Merge a header section */
+/**
+ * Rewrite a carried snapshot's provenance line so it cannot be mistaken for one
+ * this cycle observed. The body is the newest list *at the previous cut*, which
+ * is still the best available answer -- tau replays the same branch, so the ids
+ * are live -- but a task may have moved since, and a header that reads "as of
+ * this cycle" over a list this cycle never saw is the same stale-as-current
+ * failure a merged snapshot would be.
+ */
+const stampCarriedSnapshot = (section: string): string => {
+  if (!section) return "";
+  const lines = section.split("\n");
+  const at = lines.findIndex((line) => line.startsWith("- "));
+  if (at < 0) return section;
+  const body = lines[at].slice(2);
+  const counts = /\(([^)]*)\)\s*$/.exec(body)?.[1];
+  lines[at] = counts
+    ? `- carried from the previous summary; re-list before acting (${counts})`
+    : "- carried from the previous summary; re-list before acting";
+  return lines.join("\n");
+};
+
 const mergeHeaderSection = (header: string, prev: string, fresh: string): string => {
+  // Open Tasks is a snapshot of live state, not a log. The newest list wins
+  // wholesale: merging two snapshots yields a list that never existed, and
+  // keeping a stale one is worse than saying there is none, because a task id
+  // that no longer exists reads exactly like one that does. `prev` is used only
+  // when this cycle saw no task result at all.
+  if (header === "Open Tasks") return fresh || stampCarriedSnapshot(prev);
   // Outstanding Context survives until an item is recorded resolved or ages
   // out; see `mergeOutstandingItems` for why fresh-only lost work.
   if (header === "Outstanding Context") {

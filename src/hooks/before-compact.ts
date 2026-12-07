@@ -450,6 +450,33 @@ const clipOnWordBoundary = (text: string, maxChars: number): string => {
   return boundary > 0 ? clipped.slice(0, boundary) : clipped;
 };
 
+const OPEN_TASK_STATUSES = new Set(["todo", "in-progress", "blocked"]);
+
+/**
+ * The highest-priority open task named by the newest tau `task` result, as
+ * `#id [status] title`. Reads `details.tasks` rather than the rendered tree,
+ * because the tree's status glyphs are presentation and the status field is
+ * the fact. In-progress outranks todo so the line names what is actually being
+ * worked on; within a status, the lowest id (the oldest open item) wins.
+ */
+const lastOpenTaskLine = (entries: any[]): string => {
+  const RANK: Record<string, number> = { "in-progress": 0, blocked: 1, todo: 2 };
+  for (const entry of [...entries].reverse()) {
+    const message = entry?.message;
+    if (message?.role !== "toolResult" || message?.toolName !== "task") continue;
+    const tasks = (message.details as { tasks?: unknown } | undefined)?.tasks;
+    if (!Array.isArray(tasks)) continue;
+    const open = tasks
+      .filter((t: any) => t && typeof t.id === "number" && typeof t.title === "string" && OPEN_TASK_STATUSES.has(t.status))
+      .sort((a: any, b: any) => (RANK[a.status] - RANK[b.status]) || (a.id - b.id));
+    if (open.length === 0) return "";
+    const top = open[0];
+    const suffix = open.length > 1 ? ` (+${open.length - 1} more open)` : "";
+    return `#${top.id} [${top.status}] ${top.title.replace(/\s+/g, " ").trim().slice(0, 120)}${suffix}`;
+  }
+  return "";
+};
+
 const lastSubstantiveText = (entries: any[], role: string): string => {
   const entry = [...entries].reverse().find((candidate) =>
     candidate.message?.role === role && normalizedSubstantiveText(candidate),
@@ -482,7 +509,13 @@ export const boundaryCapsule = (summarizedEntries: any[], retainedEntries: any[]
   const paths = [...prior.matchAll(/(?:\/[^\s\"'<>]+|(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]+)/g)].map((m) => m[0]);
   const latestPath = paths.at(-1);
   const lastAssistant = [...summarizedEntries].reverse().find((entry) => entry.type === "message" && entry.message?.role === "assistant");
-  const task = lastSubstantiveText(summarizedEntries, "user") || lastSubstantiveText(summarizedEntries, "assistant");
+  // Prefer the live task list over prose: tau's `task` tool publishes the whole
+  // list in `details.tasks`, so "Pending task: uncertain (not identified)"
+  // beside an [Open Tasks] section listing five in-progress items was one
+  // summary contradicting itself. Prose remains the fallback for a session that
+  // never used the tool.
+  const liveTask = lastOpenTaskLine(summarizedEntries);
+  const task = liveTask || lastSubstantiveText(summarizedEntries, "user") || lastSubstantiveText(summarizedEntries, "assistant");
   const assistantText = textFromMessage(lastAssistant ?? {}).replace(/\s+/g, " ").trim();
   const approach = assistantText.slice(0, 120);
   const items = [

@@ -140,6 +140,71 @@ describe("compile", () => {
     expect(otherSection).toContain("tmux-3882118-117");
   });
 
+  it("carries the live task list as state, not as a lucky regex line", () => {
+    // Before this, `details` was dropped by normalize and only the brief's
+    // result regex could surface anything -- and only if the text matched
+    // /✓|✅|❌|.../, so a status-icon task tree became one line and a plain one
+    // vanished. Measured over 3,000 session files: 1,720 of 1,837 cuts had open
+    // tasks (median 6) and none survived as state.
+    const details = {
+      action: "list",
+      nextId: 4,
+      tasks: [
+        { id: 1, title: "fix the launch notice", status: "done", links: [], createdAt: 1 },
+        { id: 2, title: "carry open tasks through compaction", status: "in-progress", links: [], createdAt: 2 },
+        { id: 3, title: "child work", status: "todo", links: [{ type: "child-of", targetId: 2 }], createdAt: 3 },
+      ],
+    };
+    const r = compile({
+      messages: [
+        { role: "assistant", content: [{ type: "toolCall", name: "task", arguments: { action: "list" } }], timestamp: 2 },
+        { role: "toolResult", toolName: "task", content: "tree", details, timestamp: 3 },
+      ] as any,
+    });
+    const section = r.split("[Open Tasks]\n")[1]?.split("\n\n")[0] ?? "";
+    expect(section).toContain("#2 [in-progress] carry open tasks through compaction");
+    expect(section).toContain("  #3 [todo] child work");
+    expect(section).not.toContain("#1 ");
+    // Done items are counted, not printed: silently omitting them reads as work
+    // that vanished rather than work that finished.
+    expect(section).toContain("(2 open, 1 done)");
+    expect(section).toContain("as of this cycle's task result");
+  });
+
+  it("the newest task snapshot wins wholesale and is never merged", () => {
+    const first = { action: "list", nextId: 3, tasks: [
+      { id: 2, title: "alpha", status: "in-progress", links: [], createdAt: 2 },
+    ]};
+    const second = { action: "update", nextId: 4, tasks: [
+      { id: 2, title: "alpha", status: "done", links: [], createdAt: 2 },
+      { id: 9, title: "gamma", status: "blocked", links: [], createdAt: 9 },
+    ]};
+    const r = compile({ messages: [
+      { role: "assistant", content: [{ type: "toolCall", name: "task", arguments: {} }], timestamp: 1 },
+      { role: "toolResult", toolName: "task", content: "x", details: first, timestamp: 2 },
+      { role: "assistant", content: [{ type: "toolCall", name: "task", arguments: {} }], timestamp: 3 },
+      { role: "toolResult", toolName: "task", content: "x", details: second, timestamp: 4 },
+    ] as any });
+    const section = r.split("[Open Tasks]\n")[1]?.split("\n\n")[0] ?? "";
+    expect(section).toContain("#9 [blocked] gamma");
+    expect(section).not.toContain("#2 ");
+    expect(section).toContain("(1 open, 1 done)");
+  });
+
+  it("a carried snapshot is labelled as carried, never as this cycle's", () => {
+    // The failure this prevents is its own: a list this cycle never observed,
+    // presented with a header that says it did. tau replays the same branch so
+    // the ids are live, but a status may have moved since the cut.
+    const previousSummary =
+      "[Session Goal]\n- work\n\n[Open Tasks]\n- as of this cycle's task result (2 open, 0 done)\n- #2 [in-progress] alpha\n\n---\n\n[user]\nold";
+    const r = compile({ messages: [userMsg("continue")], previousSummary });
+    const section = r.split("[Open Tasks]\n")[1]?.split("\n\n")[0] ?? "";
+    expect(section).toContain("carried from the previous summary");
+    expect(section).toContain("re-list before acting");
+    expect(section).toContain("#2 [in-progress] alpha");
+    expect(section).not.toContain("as of this cycle's task result");
+  });
+
   it("caps long brief transcript with proportional rolling window", () => {
     // Build a very long previous transcript (3000 lines, exceeds BRIEF_MAX_LINES=2000)
     const longTranscript = Array.from({ length: 3000 }, (_, i) =>

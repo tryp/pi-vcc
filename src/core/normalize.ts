@@ -62,13 +62,14 @@ const normalizeOne = (msg: NormalizableMessage, msgIndex: number): NormalizedBlo
   }
 
   if (role === "toolResult") {
-    const m = msg as Message & { isError?: boolean; toolName?: string };
+    const m = msg as Message & { isError?: boolean; toolName?: string; details?: unknown };
     const isError = m.isError === true;
     return [{
       kind: "tool_result",
       name: (m as { toolName?: string }).toolName ?? "",
       text: sanitize(textOf(m.content)),
       ...(isError ? { isError: true } : {}),
+      ...(m.details !== undefined ? { details: m.details } : {}),
       sourceIndex: msgIndex,
     }];
   }

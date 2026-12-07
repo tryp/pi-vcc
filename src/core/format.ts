@@ -81,6 +81,7 @@ export const formatSummary = (data: SectionData, options: FormatSummaryOptions =
     section("Session Goal", data.sessionGoal),
     section("Files And Changes", data.filesAndChanges),
     section("Commits", data.commits),
+    section("Open Tasks", data.openTasks ?? []),
     section("Outstanding Context", outstanding),
     section("User Preferences", data.userPreferences),
   ].filter(Boolean);

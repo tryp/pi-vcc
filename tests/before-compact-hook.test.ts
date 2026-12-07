@@ -287,6 +287,32 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(capsule).not.toContain("Pending task: New intercom message above");
   });
 
+  test("Boundary Continuity Pending task reads the live task list before prose", () => {
+    // It used to take the last substantive user or assistant text, so a summary
+    // carried an [Open Tasks] section listing in-progress work beside
+    // "Pending task: uncertain (not identified)" -- one summary contradicting
+    // itself. In-progress outranks blocked, which outranks todo.
+    const capsule = boundaryCapsule([
+      msg("task", "user", "do the thing"),
+      {
+        id: "tr",
+        type: "message",
+        message: {
+          role: "toolResult",
+          toolName: "task",
+          content: "x",
+          details: { action: "list", nextId: 6, tasks: [
+            { id: 3, title: "old todo", status: "todo", links: [], createdAt: 1 },
+            { id: 4, title: "being worked", status: "in-progress", links: [], createdAt: 2 },
+            { id: 5, title: "stuck", status: "blocked", links: [], createdAt: 3 },
+          ]},
+        },
+      },
+    ], []);
+    expect(capsule).toContain("Pending task: #4 [in-progress] being worked (+2 more open)");
+    expect(capsule).not.toContain("Pending task: do the thing");
+  });
+
   test("Where To Look carries job, sidecar, and child transcript keys from the summarized range", () => {
     setConfig({ debug: false, overrideDefaultCompaction: false });
     const { pi, invokeBefore } = createMockPi();

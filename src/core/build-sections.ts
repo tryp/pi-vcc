@@ -149,6 +149,89 @@ const formatFileActivity = (blocks: NormalizedBlock[], fileOps?: FileOps): strin
   return lines;
 };
 
+/**
+ * The live task list, read from the newest tau `task` result.
+ *
+ * `details.tasks` is a snapshot, so the newest one wins outright -- merging two
+ * snapshots would produce a list that never existed. Done and cancelled items
+ * are dropped from the body but counted in the header: a section that simply
+ * omits them reads as work that vanished.
+ *
+ * Deliberately tool-specific: only tau's `task` tool publishes this shape. Any
+ * other tool's `details` is ignored rather than guessed at.
+ */
+const extractOpenTasks = (blocks: NormalizedBlock[]): string[] => {
+  let newest: { tasks: unknown[]; nextId?: number } | null = null;
+  for (const b of blocks) {
+    if (b.kind !== "tool_result" || b.name !== "task") continue;
+    const details = b.details as { tasks?: unknown; nextId?: unknown } | undefined;
+    if (!details || !Array.isArray(details.tasks) || details.tasks.length === 0) continue;
+    newest = {
+      tasks: details.tasks,
+      nextId: typeof details.nextId === "number" ? details.nextId : undefined,
+    };
+  }
+  if (!newest) return [];
+
+  const statusOf = (task: unknown): string => {
+    const status = (task as { status?: unknown })?.status;
+    return typeof status === "string" ? status : "";
+  };
+  const titleOf = (task: unknown): string => {
+    const title = (task as { title?: unknown })?.title;
+    return typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
+  };
+  const idOf = (task: unknown): number | undefined => {
+    const id = (task as { id?: unknown })?.id;
+    return typeof id === "number" ? id : undefined;
+  };
+
+  const OPEN = new Set(["todo", "in-progress", "blocked"]);
+  const open = newest.tasks.filter((task) => OPEN.has(statusOf(task)));
+  const total = newest.tasks.length;
+  const done = total - open.length;
+  if (open.length === 0) {
+    return [`as of this cycle's task result (no open tasks; ${done} done)`];
+  }
+
+  // Parent/child structure comes from `child-of` links, as in tau's own tree.
+  const parentOf = new Map<number, number>();
+  for (const task of newest.tasks) {
+    const links = (task as { links?: unknown })?.links;
+    if (!Array.isArray(links)) continue;
+    const id = idOf(task);
+    if (id === undefined) continue;
+    for (const link of links) {
+      const l = link as { type?: unknown; targetId?: unknown };
+      if (l?.type === "child-of" && typeof l.targetId === "number") parentOf.set(id, l.targetId);
+    }
+  }
+  const depthOf = (id: number): number => {
+    let depth = 0;
+    let current = parentOf.get(id);
+    const seen = new Set<number>([id]);
+    while (current !== undefined && !seen.has(current) && depth < 8) {
+      seen.add(current);
+      depth += 1;
+      current = parentOf.get(current);
+    }
+    return depth;
+  };
+
+  const lines: string[] = [];
+  for (const task of open) {
+    const id = idOf(task);
+    const status = statusOf(task);
+    const title = titleOf(task);
+    if (id === undefined || !title) continue;
+    const indent = "  ".repeat(depthOf(id));
+    lines.push(`${indent}#${id} [${status}] ${title.slice(0, 160)}`);
+  }
+  if (lines.length === 0) return [];
+  lines.unshift(`as of this cycle's task result (${open.length} open, ${done} done)`);
+  return lines;
+};
+
 export const buildSections = (input: BuildSectionsInput): SectionData => {
   const { blocks } = input;
   const briefSections = buildBriefSections(input.briefBlocks ?? blocks);
@@ -159,6 +242,7 @@ export const buildSections = (input: BuildSectionsInput): SectionData => {
   );
   return {
     sessionGoal,
+    openTasks: extractOpenTasks(blocks),
     outstandingContext: extractOutstandingContext(blocks),
     filesAndChanges: formatFileActivity(blocks, input.fileOps),
     commits: formatCommits(extractCommits(blocks)),
