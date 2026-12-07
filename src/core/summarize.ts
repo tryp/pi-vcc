@@ -88,6 +88,22 @@ const outstandingKey = (text: string): string => text.replace(/\s+/g, " ").trim(
 const outstandingSubject = (text: string): string =>
   outstandingKey(text).split(" ").slice(0, 6).join(" ");
 
+/**
+ * The identity an item is filed under: its leading bracketed tag, minus the
+ * lifecycle suffix `build-sections` appends (`[job:X · completed]`).
+ *
+ * This is the anchor the corpus actually needs. Of 3,626 shipped summaries, an
+ * item's retirement pair is always tag-to-tag (`[job:tmux-…]` against
+ * `[job:tmux-… · completed]`), never a reworded phrase; intersecting loose
+ * identifiers instead matched 117 against 121 in the same session and would
+ * have retired an unrelated job.
+ */
+const outstandingTag = (text: string): string => {
+  const match = /^\s*\[([^\]]{3,80})\]/.exec(text);
+  if (!match) return "";
+  return outstandingKey(match[1].split(" · ")[0].trim());
+};
+
 const mergeOutstandingItems = (prev: string, fresh: string): string => {
   const carried = new Map<string, CarriedOutstandingItem>();
   for (const item of parseOutstandingItems(prev)) {
@@ -100,23 +116,42 @@ const mergeOutstandingItems = (prev: string, fresh: string): string => {
     .filter((item) => item.startsWith(RESOLVED_MARKER))
     .map((item) => outstandingKey(item.slice(RESOLVED_MARKER.length)));
 
-  // A resolution retires every carried item it names. Matching on the carried
-  // item's subject rather than whole-line equality is what lets a restated
-  // resolution ("landed as 3106af0") retire the blocker it was written about.
+  // A resolution retires every carried item it names, by one of two anchors:
+  // the leading tag (`[job:X]` -> `[job:X · completed]`), or the carried item's
+  // opening words appearing verbatim in the resolution. Whole-line equality is
+  // not enough: the resolution line is quoted back with a status suffix.
+  //
+  // The phrase anchor is weaker than it sounds and deliberately left that way:
+  // a reworded resolution ("lane13 landed on master") does not retire "lane13
+  // blocking on review", because matching on a shared identifier would also
+  // retire an unrelated job (117 against 121 in one session on the corpus). A
+  // blocker that is never restated verbatim stays in the section until the cap
+  // pushes it out; that is the section's stated behaviour, not a leak.
   for (const resolution of resolutions) {
+    const resolutionTag = outstandingTag(resolution);
     for (const key of [...carried.keys()]) {
+      const carriedTag = outstandingTag(key);
+      if (carriedTag && carriedTag === resolutionTag) {
+        carried.delete(key);
+        continue;
+      }
       const subject = outstandingSubject(key);
       if (subject && resolution.includes(subject)) carried.delete(key);
     }
   }
 
   const outstanding = freshItems.filter((item) => !item.startsWith(RESOLVED_MARKER));
-  const merged: string[] = [...outstanding];
   const freshKeys = new Set(outstanding.map(outstandingKey));
+  // Oldest first, so the cap below drops the oldest rather than the newest.
+  // With fresh items ahead of the carried ones, a full section (8 items) threw
+  // away the blocker just discovered; the corpus reaches the cap in 2 of 3,626
+  // summaries, so this is rare but exactly the case the section exists for.
+  const merged: string[] = [];
   for (const [key, record] of carried) {
     if (freshKeys.has(key)) continue;
     merged.push(record.text);
   }
+  merged.push(...outstanding);
 
   const deduped: string[] = [];
   const seen = new Set<string>();

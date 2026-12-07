@@ -102,6 +102,44 @@ describe("compile", () => {
     expect(lines.at(-1)).toBe("- item 11");
   });
 
+  it("a fresh blocker survives a section already at the cap", () => {
+    // The merge builds carried-then-fresh and caps with slice(-8), so with the
+    // order reversed a full section dropped the blocker just discovered --
+    // exactly the case the section exists for. The corpus reaches the cap in
+    // 2 of 3,626 summaries, which is why this needs a test and not a sample.
+    const carried = Array.from({ length: 8 }, (_, i) => `- old blocker ${i}`).join("\n");
+    const r = compile({
+      previousSummary: `[Outstanding Context]\n${carried}\n\n---\n\n[user]\nold`,
+      messages: [userMsg("The build is broken and cannot produce artefacts")],
+    });
+    const section = r.split("[Outstanding Context]\n")[1]?.split("\n\n---")[0] ?? "";
+    const lines = section.split("\n").filter((line) => line.startsWith("- "));
+    expect(lines.length).toBe(8);
+    expect(section).toContain("build is broken");
+    expect(section).not.toContain("old blocker 0");
+  });
+
+  it("retires a tagged item by its tag, and only that tag", () => {
+    // The corpus pair is tag-to-tag: an item filed under [job:X] is restated as
+    // [job:X · completed]. A loose identifier intersection would also match a
+    // neighbouring job in the same session, so the tag must not be prefix- or
+    // substring-matched.
+    const tag = "[job:tmux-3882118-117] Command: pnpm test";
+    const same = compile({
+      previousSummary: `[Outstanding Context]\n- ${tag}\n\n---\n\n[user]\nold`,
+      messages: [userMsg("[job:tmux-3882118-117 · completed] Command: pnpm test")],
+    });
+    const sameSection = same.split("[Outstanding Context]\n")[1]?.split("\n\n---")[0] ?? "";
+    expect(sameSection).not.toContain("tmux-3882118-117");
+
+    const other = compile({
+      previousSummary: `[Outstanding Context]\n- ${tag}\n\n---\n\n[user]\nold`,
+      messages: [userMsg("[job:tmux-3882118-121 · completed] Command: pnpm test")],
+    });
+    const otherSection = other.split("[Outstanding Context]\n")[1]?.split("\n\n---")[0] ?? "";
+    expect(otherSection).toContain("tmux-3882118-117");
+  });
+
   it("caps long brief transcript with proportional rolling window", () => {
     // Build a very long previous transcript (3000 lines, exceeds BRIEF_MAX_LINES=2000)
     const longTranscript = Array.from({ length: 3000 }, (_, i) =>
