@@ -1,6 +1,31 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, beforeAll, afterAll } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { registerPiVccCommand } from "../src/commands/pi-vcc";
 import { PI_VCC_COMPACT_INSTRUCTION, registerBeforeCompactHook } from "../src/hooks/before-compact";
+
+// The hook reads the user's pi-vcc config at call time, and these cases assert
+// exact kept-turn counts. Pin the config so a developer's `keepUserTurns`
+// setting cannot decide whether the suite passes.
+const originalConfigPath = process.env.PI_VCC_CONFIG_PATH;
+let configDir: string;
+
+const useConfig = (cfg: Record<string, unknown>) => {
+  writeFileSync(process.env.PI_VCC_CONFIG_PATH!, JSON.stringify(cfg));
+};
+
+beforeAll(() => {
+  configDir = mkdtempSync(join(tmpdir(), "pi-vcc-cmd-"));
+  process.env.PI_VCC_CONFIG_PATH = join(configDir, "config.json");
+  useConfig({ keepUserTurns: 1 });
+});
+
+afterAll(() => {
+  if (originalConfigPath === undefined) delete process.env.PI_VCC_CONFIG_PATH;
+  else process.env.PI_VCC_CONFIG_PATH = originalConfigPath;
+  rmSync(configDir, { recursive: true, force: true });
+});
 
 type CompactOptions = {
   customInstructions?: string;
@@ -154,6 +179,72 @@ describe("registerPiVccCommand", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 550));
     expect(notifyCalls.some((call) => call.msg.startsWith("pi-vcc: kept 1/2 turns,"))).toBe(true);
+  });
+
+  // A configured default keep larger than the available turns must degrade to
+  // what exists rather than cancelling the compaction; the setting has to reach
+  // the cut, not only the parser.
+  test("uses the configured keepUserTurns when the caller passes no keep token", async () => {
+    useConfig({ keepUserTurns: 5 });
+    try {
+      let commandHandler: ((args: string, ctx: any) => Promise<void>) | undefined;
+      let beforeHandler: ((event: any, ctx: any) => any) | undefined;
+      const compactCalls: CompactOptions[] = [];
+      const notifyCalls: Array<{ msg: string; level: string }> = [];
+
+      const pi = {
+        registerCommand: (name: string, command: { handler: typeof commandHandler }) => {
+          expect(name).toBe("pi-vcc");
+          commandHandler = command.handler;
+        },
+        on: (eventName: string, h: (event: any, ctx: any) => any) => {
+          if (eventName === "session_before_compact") beforeHandler = h;
+        },
+        sendUserMessage: () => new Promise(() => {}),
+      } as any;
+
+      const ctx = {
+        compact: (options: CompactOptions) => {
+          compactCalls.push(options);
+        },
+        ui: {
+          notify: (msg: string, level: string) => {
+            notifyCalls.push({ msg, level });
+          },
+        },
+      };
+
+      registerBeforeCompactHook(pi);
+      registerPiVccCommand(pi);
+      await commandHandler!("", ctx);
+      beforeHandler!({
+        type: "session_before_compact",
+        customInstructions: compactCalls[0].customInstructions,
+        branchEntries: [
+          { id: "m1", type: "message", message: { role: "user", content: "one" } },
+          { id: "m2", type: "message", message: { role: "assistant", content: "reply one" } },
+          { id: "m3", type: "message", message: { role: "user", content: "two" } },
+          { id: "m4", type: "message", message: { role: "assistant", content: "reply two" } },
+        ],
+        preparation: {
+          previousSummary: undefined,
+          fileOps: { read: [], written: [], edited: [] },
+          tokensBefore: 1000,
+        },
+        signal: new AbortController().signal,
+      }, ctx);
+
+      compactCalls[0].onComplete?.();
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      const kept = notifyCalls.find((call) => call.msg.startsWith("pi-vcc: kept "));
+      // keep=5 over a two-turn window cannot form a boundary, so the cut
+      // falls back to compact-all (documented in buildOwnCut). The point of
+      // this case is that the configured default reaches the cut: keep:1
+      // reports "kept 1/2".
+      expect(kept?.msg).toContain("kept 0/2 turns");
+    } finally {
+      useConfig({ keepUserTurns: 1 });
+    }
   });
 
   test("handles rejected follow-up send without throwing", async () => {

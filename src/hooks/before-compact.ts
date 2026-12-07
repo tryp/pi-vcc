@@ -170,7 +170,7 @@ export const scheduleCompactionStatsNotify = (ctx: any, stats: CompactionStats) 
   }, 500);
 };
 
-const parseCompactionInstructions = (customInstructions?: string): {
+const parseCompactionInstructions = (customInstructions?: string, defaultKeepUserTurns = 1): {
   isPiVcc: boolean;
   keepUserTurns: number;
   keepUserTurnsExplicit: boolean;
@@ -178,7 +178,7 @@ const parseCompactionInstructions = (customInstructions?: string): {
 } => {
   const trimmed = customInstructions?.trim();
   if (trimmed === PI_VCC_COMPACT_INSTRUCTION) {
-    return { isPiVcc: true, keepUserTurns: 1, keepUserTurnsExplicit: false, followUpPrompt: null };
+    return { isPiVcc: true, keepUserTurns: defaultKeepUserTurns, keepUserTurnsExplicit: false, followUpPrompt: null };
   }
 
   const keepPrefix = `${PI_VCC_COMPACT_INSTRUCTION} `;
@@ -186,7 +186,7 @@ const parseCompactionInstructions = (customInstructions?: string): {
     const parsed = parseKeepAndPrompt(trimmed.slice(keepPrefix.length));
     return {
       isPiVcc: true,
-      keepUserTurns: parsed.keepUserTurns ?? 1,
+      keepUserTurns: parsed.keepUserTurns ?? defaultKeepUserTurns,
       keepUserTurnsExplicit: parsed.keepUserTurnsExplicit,
       followUpPrompt: null,
     };
@@ -195,7 +195,7 @@ const parseCompactionInstructions = (customInstructions?: string): {
   const parsed = parseKeepAndPrompt(customInstructions);
   return {
     isPiVcc: false,
-    keepUserTurns: parsed.keepUserTurns ?? 1,
+    keepUserTurns: parsed.keepUserTurns ?? defaultKeepUserTurns,
     keepUserTurnsExplicit: parsed.keepUserTurnsExplicit,
     followUpPrompt: parsed.followUpPrompt || null,
   };
@@ -1087,7 +1087,10 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
 
     // Always handle explicit /pi-vcc marker.
     // Otherwise, only handle when user opted in via settings.
-    const { isPiVcc, keepUserTurns, keepUserTurnsExplicit, followUpPrompt } = parseCompactionInstructions(customInstructions);
+    const { isPiVcc, keepUserTurns, keepUserTurnsExplicit, followUpPrompt } = parseCompactionInstructions(
+      customInstructions,
+      settings.keepUserTurns,
+    );
     pendingFollowUpPrompt = null;
     if (!isPiVcc && !settings.overrideDefaultCompaction) return;
 
@@ -1163,7 +1166,7 @@ export const registerBeforeCompactHook = (pi: ExtensionAPI) => {
     // Explicit keep:N from the user is always respected (resolver no-ops).
     const smartKeep = resolveSmartKeepUserTurns({
       branchEntries: branchEntries as any[],
-      requestedKeepUserTurns: keepUserTurnsExplicit ? keepUserTurns : null,
+      requestedKeepUserTurns: keepUserTurnsExplicit ? keepUserTurns : settings.keepUserTurns,
       explicit: keepUserTurnsExplicit,
       smartKeepTail: settings.smartKeepTail,
       ...(resolvedLimits.fromHost ? { minTokens: Math.min(settings.smartKeepTailLegacyMinTokens, Math.floor(tailBudgetUsed * settings.smartKeepTailMinFraction)), maxTokens: tailBudgetUsed } : {}),

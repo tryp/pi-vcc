@@ -64,6 +64,17 @@ export interface PiVccSettings {
   minSourceMessageFloorKeptTokens: number;
   /** Minimum hard-limit headroom required before the source-message floor may cancel. */
   minSourceMessageFloorHeadroomTokens: number;
+  /**
+   * Default number of trailing user turns to keep uncompacted when the caller
+   * does not pass an explicit `keep:N`. Explicit `keep:N` (from `/pi-vcc
+   * keep:N` or `/compact keep:N`) always wins.
+   *
+   * The tail is the only place an operator instruction still lives verbatim
+   * after a compaction: the sections carry extracted fragments, not text. A
+   * value of 1 keeps exactly one turn, so a standing brief delivered as a
+   * prompt template (a user message) disappears at the first compaction.
+   */
+  keepUserTurns: number;
   /** Write debug snapshot to /tmp/pi-vcc-debug.json on each compaction. */
   debug: boolean;
 }
@@ -88,6 +99,7 @@ export const DEFAULT_SETTINGS: PiVccSettings = {
   // Measured skip-to-next-compaction growth: p90 12,847, max 23,677 tokens;
   // 40,000 leaves margin above the observed tail before deferring compaction.
   minSourceMessageFloorHeadroomTokens: 40_000,
+  keepUserTurns: 1,
   debug: false,
 };
 
@@ -129,6 +141,15 @@ export function loadSettings(): PiVccSettings {
   settings.smartKeepTailLegacyMinTokens = readPositiveTokens("smartKeepTailLegacyMinTokens");
   settings.minSourceMessageFloorKeptTokens = readPositiveTokens("minSourceMessageFloorKeptTokens");
   settings.minSourceMessageFloorHeadroomTokens = readPositiveTokens("minSourceMessageFloorHeadroomTokens");
+  const keepUserTurns = parsed.keepUserTurns;
+  if (keepUserTurns === undefined) {
+    settings.keepUserTurns = DEFAULT_SETTINGS.keepUserTurns;
+  } else if (typeof keepUserTurns === "number" && Number.isInteger(keepUserTurns) && keepUserTurns >= 0) {
+    settings.keepUserTurns = keepUserTurns;
+  } else {
+    console.warn(`[pi-vcc] Invalid keepUserTurns=${JSON.stringify(keepUserTurns)}; using default ${DEFAULT_SETTINGS.keepUserTurns}`);
+    settings.keepUserTurns = DEFAULT_SETTINGS.keepUserTurns;
+  }
   const absoluteTailTokens = parsed.tailBudgetTokens;
   if (absoluteTailTokens === undefined || absoluteTailTokens === null) {
     settings.tailBudgetTokens = null;
