@@ -1,5 +1,5 @@
 import type { FileOps, NormalizedBlock, PerFileDetail } from "../types";
-import { clip, clipSentence, nonEmptyLines, firstLine } from "./content";
+import { clipSentence, nonEmptyLines, firstLine } from "./content";
 import type { SectionData } from "../sections";
 import { extractGoals } from "../extract/goals";
 import { extractFiles } from "../extract/files";

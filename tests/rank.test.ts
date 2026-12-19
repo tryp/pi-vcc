@@ -28,8 +28,8 @@ describe("section-aware brief ranking prototype", () => {
 
   it("penalizes scaffolding-only bash so it ranks below substantive commands", () => {
     const blocks: NormalizedBlock[] = [
-      { kind: "bash", command: "set -euo pipefail\ncd /tmp/proj\nls -la", exitCode: 0 },
-      { kind: "bash", command: "set -euo pipefail\ngit commit -m \"fix\"\ngit push", exitCode: 0 },
+      { kind: "bash", command: "set -euo pipefail\ncd /tmp/proj\nls -la", output: "", exitCode: 0 },
+      { kind: "bash", command: "set -euo pipefail\ngit commit -m \"fix\"\ngit push", output: "", exitCode: 0 },
     ];
     const ranked = rankBriefBlocks(blocks);
     const scaffold = ranked[0];
@@ -43,7 +43,7 @@ describe("section-aware brief ranking prototype", () => {
     const blocks: NormalizedBlock[] = [
       // `<<NOTE` has no closing `NOTE` line, so it must not be treated as a
       // heredoc opener that swallows the git commit below into a skipped body.
-      { kind: "bash", command: "echo \"see <<NOTE for details\"\ngit commit -m fix", exitCode: 0 },
+      { kind: "bash", command: "echo \"see <<NOTE for details\"\ngit commit -m fix", output: "", exitCode: 0 },
     ];
     const ranked = rankBriefBlocks(blocks);
     expect(ranked[0].reasons).not.toContain("trivial-bash");
@@ -51,7 +51,7 @@ describe("section-aware brief ranking prototype", () => {
 
   it("does not penalize a scaffolding command that failed (nonzero exit is a real fact)", () => {
     const blocks: NormalizedBlock[] = [
-      { kind: "bash", command: "cd /tmp/missing", exitCode: 1 },
+      { kind: "bash", command: "cd /tmp/missing", output: "", exitCode: 1 }
     ];
     const ranked = rankBriefBlocks(blocks);
     expect(ranked[0].reasons).not.toContain("trivial-bash");
@@ -211,6 +211,23 @@ describe("section-aware brief ranking prototype", () => {
     expect(ranked).toContain("Fresh ranked fix passed tests.");
     expect(ranked).toContain("old context 699");
     expect(ranked).not.toContain("old context 0");
+  });
+
+  it("charges paired rendered tool-result lines against a tight character budget", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "tool_call", name: "bash", args: { command: "true" } },
+      { kind: "tool_result", name: "bash", text: `Error: ${"x".repeat(300)}`, isError: true },
+    ];
+    const maxBriefChars = 100;
+    const selected = selectRankedBriefBlocks(blocks, {
+      maxBlocks: 10,
+      preserveRecentBlocks: 0,
+      maxBriefChars,
+    });
+    const rendered = compileBrief(selected);
+    expect(rendered.length).toBeLessThanOrEqual(maxBriefChars);
+    expect(selected).not.toContain(blocks[0]);
+    expect(selected).not.toContain(blocks[1]);
   });
 
   it("charges preserve-recent blocks against the char budget so large recent runs cannot blow past it", () => {

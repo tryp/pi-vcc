@@ -23,9 +23,6 @@ const FILE_EDIT_TOOLS = new Set([
   "Edit", "edit", "edit_file", "MultiEdit",
 ]);
 
-/** Patterns in bash output or tool_error that indicate a problem with a file */
-const FILE_STATUS_NEGATIVE_RE = /\b(fail|error|exit code [1-9]|not found|syntax|unexpected|cannot)\b/i;
-
 /**
  * Find the longest common directory prefix among absolute paths.
  * Returns "" if fewer than 2 absolute paths or no meaningful common prefix.
@@ -43,15 +40,6 @@ const longestCommonDirPrefix = (paths: string[]): string => {
   }
   if (i < 2) return ""; // require at least /a/b common
   return split[0].slice(0, i).join("/") + "/";
-};
-
-const trimPaths = (set: Set<string>, prefix: string): Set<string> => {
-  if (!prefix) return set;
-  const out = new Set<string>();
-  for (const p of set) {
-    out.add(p.startsWith(prefix) ? p.slice(prefix.length) : p);
-  }
-  return out;
 };
 
 export const extractFiles = (

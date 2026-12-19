@@ -257,7 +257,7 @@ export const selectRankedBriefBlocks = (
   // Per-block rendered size, only computed when a char budget is active.
   const costs = maxBriefChars == null
     ? null
-    : blocks.map((b) => (b.kind === "tool_result" ? 0 : compileBrief([b]).length + 1));
+    : blocks.map((block) => compileBrief([block]).length + 1);
   let usedChars = 0;
 
   // Keep the latest blocks to preserve local continuity, iterating NEWEST first
@@ -282,18 +282,24 @@ export const selectRankedBriefBlocks = (
     if (item.block.kind === "tool_result") continue;
     const key = dedupKey(item.block);
     if (key && seenKeys.has(key)) continue;
-    if (costs) {
-      // Skip (not break) so smaller high-value blocks can still fit the budget.
-      if (usedChars + costs[item.index] > maxBriefChars!) continue;
-      usedChars += costs[item.index];
-    }
     const resultIndex = item.index + 1;
     const result = blocks[resultIndex];
     const hasPairedResult = item.block.kind === "tool_call" && result?.kind === "tool_result" &&
       (item.block.sourceIndex == null || result.sourceIndex == null || result.sourceIndex === item.block.sourceIndex + 1);
+    if (costs) {
+      // Paired results render concise error/result lines; charge both rendered
+      // blocks before admitting a command so the total stays within budget.
+      const pairCost = costs[item.index] + (hasPairedResult ? costs[resultIndex] : 0);
+      // Skip (not break) so smaller high-value blocks can still fit the budget.
+      if (usedChars + pairCost > maxBriefChars!) continue;
+      usedChars += pairCost;
+    }
     // Reserve both slots before admitting a command, so the hard block cap
     // cannot leave a selected command without its outcome.
-    if (hasPairedResult && selected.size + 2 > maxBlocks) continue;
+    if (hasPairedResult && selected.size + 2 > maxBlocks) {
+      if (costs) usedChars -= costs[item.index] + costs[resultIndex];
+      continue;
+    }
     selected.add(item.index);
     if (hasPairedResult) selected.add(resultIndex);
     if (key) seenKeys.add(key);

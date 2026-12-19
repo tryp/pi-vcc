@@ -514,7 +514,10 @@ const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBl
     const separatorAt = fresh.indexOf(SEPARATOR);
     const headers = hasHeader ? (separatorAt < 0 ? fresh : fresh.slice(0, separatorAt)) : "";
     const brief = hasHeader ? (separatorAt < 0 ? "" : fresh.slice(separatorAt)) : fresh;
-    fresh = [headers, ...additional].filter(Boolean).join("\n\n") + brief;
+    const prefix = [headers, ...additional].filter(Boolean).join("\n\n");
+    fresh = hasHeader
+      ? prefix + brief
+      : `${prefix}${brief ? `${SEPARATOR}${brief}` : ""}`;
   }
   // Strip any legacy RECALL_NOTE baked into prev summary (pre-fix format)
   // so merge doesn't re-stack it inside the brief.
@@ -564,9 +567,11 @@ export const compileRanked = (input: RankedCompileInput): string => {
 
 const stripRecallNote = (text: string): string => {
   // wrapLongLines can split the note across indented continuation lines.
-  const normalized = text.replace(/\n[ \t]+(?=\S)/g, " ");
+  // The note's leading prefix is shorter than the wrap width, so it remains
+  // contiguous even when its trailing text wraps. Search the original text and
+  // remove only the suffix, preserving all earlier indentation and code blocks.
   const noteStart = RECALL_NOTE.slice(0, 48);
-  const idx = normalized.lastIndexOf(noteStart);
+  const idx = text.lastIndexOf(noteStart);
   if (idx < 0) return text;
-  return normalized.slice(0, idx).replace(/\s*(?:\n\n---\n\n)?\s*$/, "").trimEnd();
+  return text.slice(0, idx).replace(/\s*(?:\n\n---\n\n)?\s*$/, "").trimEnd();
 };

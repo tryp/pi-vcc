@@ -4,7 +4,6 @@ import {
   userMsg,
   assistantText,
   assistantWithToolCall,
-  toolResult,
 } from "./fixtures";
 
 describe("compile", () => {
@@ -33,6 +32,15 @@ describe("compile", () => {
     const headerless = compileRanked({ messages: [], additionalHeaderSections: { "Omission Manifest": "only-section" } });
     expect(headerless).toContain("[Omission Manifest]");
     expect(headerless).not.toContain("unknown / messages=0");
+
+    const withBrief = compileRanked({
+      messages: [assistantText("headerless fresh brief sentinel")],
+      additionalHeaderSections: { "Omission Manifest": "manifest body" },
+    });
+    const manifest = withBrief.slice(withBrief.indexOf("[Omission Manifest]"), withBrief.indexOf("\n\n---"));
+    expect(manifest).not.toContain("headerless fresh brief sentinel");
+    expect(withBrief).toContain("\n\n---\n\n[assistant]");
+    expect(withBrief).toContain("headerless fresh brief sentinel");
   });
 
   it("produces hybrid output with header + brief transcript", () => {
@@ -108,6 +116,7 @@ describe("compile", () => {
     let summary = "[Outstanding Context]\n- deploy gate is red\n\n---\n\n[user]\nstart";
     for (let cycle = 0; cycle < 6; cycle += 1) {
       summary = compile({ previousSummary: summary, messages: [userMsg("nothing to report")] });
+      if (cycle === 0) expect(summary).toContain("<!--vcc-age:1-->");
     }
     expect(summary).not.toContain("deploy gate is red");
   });
@@ -302,6 +311,12 @@ describe("compile", () => {
     });
     expect(r).toContain("earlier lines omitted");
     expect(r).toContain("latest");
+  });
+
+  it("strips the trailing recall note without flattening prior continuation lines", () => {
+    const previousSummary = `[Session Goal]\n- task\n\n---\n\n[assistant]\ncode:\n  const x = 1;\n  return x;\n\n---\n\nUse ` + "`vcc_recall`" + ` to search for prior work, decisions, and context from before this summary. Do not redo work already\ncompleted.`;
+    const merged = compile({ previousSummary, messages: [assistantText("next work")] });
+    expect(merged).toContain("code:\n  const x = 1;\n  return x;");
   });
 
   it("keeps exactly one recall note through repeated merges", () => {
