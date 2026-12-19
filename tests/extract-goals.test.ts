@@ -3,6 +3,13 @@ import { extractGoals } from "../src/extract/goals";
 import type { NormalizedBlock } from "../src/types";
 
 describe("extractGoals", () => {
+  it("filters continuation boilerplate when substantive goal content exists", () => {
+    const goals = extractGoals([{ kind: "user", text: "Please continue\nImplement the primary feature\nContinue this repository's work" }]);
+    expect(goals).toContain("Implement the primary feature");
+    expect(goals).not.toContain("Please continue");
+    expect(goals).not.toContain("Continue this repository's work");
+  });
+
   it("returns empty for no blocks", () => {
     expect(extractGoals([])).toEqual([]);
   });

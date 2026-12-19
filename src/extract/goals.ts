@@ -10,6 +10,7 @@ const TASK_RE =
   /\b(fix|implement|add|create|build|refactor|debug|investigate|update|remove|delete|migrate|deploy|test|write|set up)\b/i;
 
 const NOISE_SHORT_RE = /^(ok|yes|no|sure|yeah|yep|go|hi|hey|thx|thanks|ok\b.*|y|n|k)\s*[.!?]*$/i;
+const CONTINUATION_BOILERPLATE_RE = /^(?:please )?continue(?: this repository'?s? work)?(?: from where you left off)?[.!?]*$/i;
 
 // Reject lines that are clearly not user goals (pasted output, code, paths, tool dumps)
 // or meta-prompt boilerplate (command templates like `/issues` that start with "For each issue:"
@@ -36,7 +37,7 @@ const isSubstantiveGoal = (text: string): boolean => {
   const t = text.trim();
   if (t.length <= 5) return false;
   if (t.length > MAX_GOAL_CHARS) return false;
-  if (NOISE_SHORT_RE.test(t)) return false;
+  if (NOISE_SHORT_RE.test(t) || CONTINUATION_BOILERPLATE_RE.test(t)) return false;
   if (NON_GOAL_RE.test(t)) return false;
   return true;
 };

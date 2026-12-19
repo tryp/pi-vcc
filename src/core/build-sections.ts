@@ -30,28 +30,33 @@ const RESOLVED_RE =
 
 const BLOCKER_RE =
   /\b(fail(ed|s|ure|ing)?|broken|cannot|can't|won't work|does not work|doesn't work|still (broken|failing|wrong)|blocked|blocker|not (fixed|resolved|working)|crash(es|ed|ing)?)\b/i;
+const TRANSIENT_NOTICE_RE = /(?:\[job:|\[notification:|\[intercom:|\[subagent:|autonomous[- ]wake|job progress:|<callback>)/i;
+const ACTIONABLE_RE = /\b(?:need(?:s)? to|must|should|todo|to do|still need|will fix|investigat(?:e|ing)|reproduc(?:e|tion)|pending|awaiting|blocked on|cannot proceed|still failing|fixture is missing|not found)\b/i;
 
 const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
   const items: string[] = [];
   const tail = blocks.slice(-30);
 
   for (const b of tail) {
+    if ("text" in b && TRANSIENT_NOTICE_RE.test(b.text || "") && !/completed|resolved|failed/i.test(b.text || "")) continue;
     if (b.kind === "tool_result" && b.isError) {
-      const first = firstLine(b.text, 150);
-      const clipped = `[${b.name}] ${first}`;
+      const causal = (b.text || "").split("\n").reverse().find((line) => /\b(error|failed|assert|exit(?:ed)?\s*(?:code)?\s*\d+)\b/i.test(line)) || firstLine(b.text, 150);
+      const clipped = `[${b.name}] ${causal}`;
       if (!items.includes(clipped)) items.push(clipped);
       continue;
     }
 
     if (b.kind === "bash" && b.exitCode != null && b.exitCode !== 0) {
-      const first = firstLine(b.output || "(no output)", 150);
-      const clipped = `[bash exit ${b.exitCode}] ${first}`;
+      const causal = (b.output || "").split("\n").reverse().find((line) => /\b(error|failed|assert|exit(?:ed)?\s*(?:code)?\s*\d+)\b/i.test(line)) || firstLine(b.output || "(no output)", 150);
+      const command = (b.command || "").trim();
+      const clipped = `[bash exit ${b.exitCode}] ${command ? `${firstLine(command, 90)} — ` : ""}${causal}`;
       if (!items.includes(clipped)) items.push(clipped);
       continue;
     }
 
     if (b.kind === "assistant" || b.kind === "user" || b.kind === "custom") {
       for (const line of nonEmptyLines(b.text)) {
+        if (TRANSIENT_NOTICE_RE.test(line) && !/completed|resolved|failed/i.test(line)) continue;
         if (!BLOCKER_RE.test(line)) {
           // A resolution is recorded so the next merge can retire the item it
           // refers to; it is never rendered as outstanding work. Unlike a
@@ -63,7 +68,7 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
           }
           continue;
         }
-        if (line.length < 15) continue;
+        if (line.length < 15 || !ACTIONABLE_RE.test(line)) continue;
         // Skip continuation fragments (sub-bullets, parentheticals, dangling clauses)
         if (/^\s*[-*+>]\s/.test(line)) continue;
         if (/^\s*\(/.test(line)) continue;
@@ -133,7 +138,7 @@ const formatFileActivity = (blocks: NormalizedBlock[], fileOps?: FileOps): strin
   for (const p of act.created) {
     if (count >= MAX_ENTRIES) break;
     const detail = act.details.get(p);
-    const statusStr = detail?.status ? `. Status: ${detail.status}` : ". Status: needs fixtures";
+    const statusStr = detail?.status ? `. Status: ${detail.status}` : "";
     lines.push(`Created: ${p} — New file${statusStr}`);
     count++;
   }

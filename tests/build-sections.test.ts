@@ -28,11 +28,25 @@ describe("buildSections", () => {
 
   it("captures outstanding context from user and assistant text", () => {
     const blocks: NormalizedBlock[] = [
-      { kind: "assistant", text: "Tests are still failing after the retry." },
+      { kind: "assistant", text: "We need to fix the tests that are still failing after the retry." }
     ];
     const r = buildSections({ blocks });
     expect(r.outstandingContext.length).toBeGreaterThan(0);
-    expect(r.outstandingContext[0]).toContain("Tests are still failing");
+    expect(r.outstandingContext[0]).toContain("tests that are still failing");
+  });
+
+  it("uses failed command plus causal tail and ignores transient notices and prose blockers", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "assistant", text: "The earlier failure was resolved; the word blocker appears here as prose." },
+      { kind: "bash", command: "pnpm test", output: "[bash] Effective command: pnpm test\nnoise\nError: assertion failed at check.test.ts", exitCode: 1 },
+      { kind: "assistant", text: "[notification: autonomous wake] Job progress: 2 items remain" },
+    ];
+    const context = buildSections({ blocks }).outstandingContext.join("\n");
+    expect(context).toContain("pnpm test");
+    expect(context).toContain("Error: assertion failed");
+    expect(context).not.toContain("Effective command");
+    expect(context).not.toContain("Job progress");
+    expect(context).not.toContain("blocker appears here as prose");
   });
 
   it("brief transcript hides tool results", () => {
@@ -91,6 +105,15 @@ describe("buildSections", () => {
     const modifiedLine = fac.find((l) => l.startsWith("Modified: src/auth.ts"));
     expect(modifiedLine).toBeDefined();
     expect(modifiedLine).toContain("Status: needs fix");
+  });
+
+  it("does not invent a needs-fixtures status for newly created files", () => {
+    const r = buildSections({ blocks: [
+      { kind: "tool_call", name: "Write", args: { file_path: "src/new.ts" } },
+    ] });
+    const created = r.filesAndChanges.find((line) => line.startsWith("Created: src/new.ts"));
+    expect(created).toBe("Created: src/new.ts — New file");
+    expect(created).not.toContain("needs fixtures");
   });
 
   it("formatFileActivity falls back to flat format when details are empty", () => {

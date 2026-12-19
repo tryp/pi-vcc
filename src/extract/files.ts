@@ -83,7 +83,7 @@ export const extractFiles = (
       details.set(p, {
         path: p,
         ops: [op],
-        status: FILE_CREATE_TOOLS.has(toolName) ? "needs fixtures" : undefined,
+        status: undefined,
       });
     }
   }
@@ -140,8 +140,27 @@ export const extractFiles = (
   // A Write operation can represent both creation and modification; retain both
   // classifications here. Presentation deduplicates the displayed entry.
 
+  // Transient worktree and generated-agent artifacts are not useful durable file
+  // pointers. Deduplicate absolute/relative spellings before rendering as well.
+  const durable = (path: string): boolean => {
+    const p = path.replace(/\\/g, "/").replace(/^\/+/, "");
+    return !/(^|\/)tmp\/agent-worktrees(?:\/|$)|(^|\/)\.agent-brief\.md$|(^|\/)\.pi-subagents\/artifacts(?:\/|$)/.test(p);
+  };
+  const cleanSet = (set: Set<string>) => {
+    const out = new Set<string>();
+    for (const path of set) {
+      if (!durable(path)) continue;
+      const normalized = path.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+      const match = [...out].find((prior) => prior === normalized || prior.endsWith(`/${normalized.replace(/^\/+/, "")}`) || normalized.endsWith(`/${prior.replace(/^\/+/, "")}`));
+      if (!match) out.add(normalized);
+    }
+    return out;
+  };
+  const durableRead = cleanSet(read);
+  const durableModified = cleanSet(modified);
+  const durableCreated = cleanSet(created);
   // Apply common-dir prefix trimming to sets and detail keys
-  const all = [...read, ...modified, ...created];
+  const all = [...durableRead, ...durableModified, ...durableCreated];
   const prefix = longestCommonDirPrefix(all);
   if (prefix) {
     const trimSet = (s: Set<string>) => {
@@ -155,12 +174,12 @@ export const extractFiles = (
       trimmedDetails.set(tp, { ...d, path: tp });
     }
     return {
-      read: trimSet(read),
-      modified: trimSet(modified),
-      created: trimSet(created),
+      read: trimSet(durableRead),
+      modified: trimSet(durableModified),
+      created: trimSet(durableCreated),
       details: trimmedDetails,
     };
   }
 
-  return { read, modified, created, details };
+  return { read: durableRead, modified: durableModified, created: durableCreated, details };
 };

@@ -12,6 +12,29 @@ describe("compile", () => {
     expect(compile({ messages: [] })).toBe("");
   });
 
+  it("bounds the total merged ranked brief while retaining fresh content", () => {
+    const ranking = { maxBriefChars: 700, maxBriefCharsCeiling: 700, briefCharsPerBlock: 0 };
+    let summary = compileRanked({ messages: [userMsg("old entry " + "x".repeat(150))], ranking });
+    for (let cycle = 0; cycle < 8; cycle++) {
+      summary = compileRanked({ messages: [userMsg(`fresh-cycle-${cycle} ` + "y".repeat(130))], previousSummary: summary, ranking });
+      const brief = summary.slice(summary.indexOf("---") + 3).split("\n\n---\n\n")[0];
+      expect(brief.length).toBeLessThanOrEqual(700);
+      expect(brief).toContain(`fresh-cycle-${cycle}`);
+    }
+  });
+
+  it("retains Omission Manifest and Boundary Continuity and keeps them out of a headerless brief", () => {
+    const first = compileRanked({ messages: [], additionalHeaderSections: { "Omission Manifest": "om-cycle-one", "Boundary Continuity": "bc-cycle-one" } });
+    expect(first).toContain("[Omission Manifest]");
+    expect(first).toContain("[Boundary Continuity]");
+    const merged = compileRanked({ messages: [userMsg("fresh")], previousSummary: first, additionalHeaderSections: { "Omission Manifest": "om-cycle-two", "Boundary Continuity": "bc-cycle-two" } });
+    expect(merged).toContain("om-cycle-two");
+    expect(merged).toContain("bc-cycle-two");
+    const headerless = compileRanked({ messages: [], additionalHeaderSections: { "Omission Manifest": "only-section" } });
+    expect(headerless).toContain("[Omission Manifest]");
+    expect(headerless).not.toContain("unknown / messages=0");
+  });
+
   it("produces hybrid output with header + brief transcript", () => {
     const r = compile({
       messages: [
@@ -81,15 +104,12 @@ describe("compile", () => {
     expect(r).not.toContain("[resolved]");
   });
 
-  it("an unresolved item survives every cycle without being re-reported", () => {
-    // No age-out: the item cap bounds the section, and an unresolved blocker
-    // does not become less true because the extractor's 30-block window moved
-    // past it.
+  it("ages out stale unresolved items after bounded merges", () => {
     let summary = "[Outstanding Context]\n- deploy gate is red\n\n---\n\n[user]\nstart";
-    for (let cycle = 0; cycle < 10; cycle += 1) {
+    for (let cycle = 0; cycle < 6; cycle += 1) {
       summary = compile({ previousSummary: summary, messages: [userMsg("nothing to report")] });
     }
-    expect(summary).toContain("deploy gate is red");
+    expect(summary).not.toContain("deploy gate is red");
   });
 
   it("outstanding context keeps at most eight items, newest last", () => {
@@ -99,7 +119,7 @@ describe("compile", () => {
     const section = r.split("[Outstanding Context]\n")[1]?.split("\n\n---")[0] ?? "";
     const lines = section.split("\n").filter((line) => line.startsWith("- "));
     expect(lines.length).toBeLessThanOrEqual(8);
-    expect(lines.at(-1)).toBe("- item 11");
+    expect(lines.at(-1)?.replace(/ <!--vcc-age:\d+-->/, "")).toBe("- item 11");
   });
 
   it("a fresh blocker survives a section already at the cap", () => {
@@ -110,12 +130,12 @@ describe("compile", () => {
     const carried = Array.from({ length: 8 }, (_, i) => `- old blocker ${i}`).join("\n");
     const r = compile({
       previousSummary: `[Outstanding Context]\n${carried}\n\n---\n\n[user]\nold`,
-      messages: [userMsg("The build is broken and cannot produce artefacts")],
+      messages: [userMsg("We need to fix the build, which is broken and cannot produce artefacts")],
     });
     const section = r.split("[Outstanding Context]\n")[1]?.split("\n\n---")[0] ?? "";
     const lines = section.split("\n").filter((line) => line.startsWith("- "));
     expect(lines.length).toBe(8);
-    expect(section).toContain("build is broken");
+    expect(section).toContain("We need to fix the build");
     expect(section).not.toContain("old blocker 0");
   });
 
@@ -248,6 +268,14 @@ describe("compile", () => {
     expect(r).toMatch(/\[user\][\s\S]*\(#\d+\)/);
   });
 
+  it("keeps the primary goal and recent scope change when Session Goal overflows", () => {
+    const previousSummary = `[Session Goal]\n- primary goal\n${Array.from({ length: 7 }, (_, i) => `- old scope ${i}`).join("\n")}\n\n---\n\n[user]\nprevious`;
+    const merged = compile({ previousSummary, messages: [userMsg("Actually, implement the new scope now") ] });
+    const goal = merged.slice(merged.indexOf("[Session Goal]"), merged.indexOf("\n\n"));
+    expect(goal).toContain("primary goal");
+    expect(goal).toContain("new scope");
+  });
+
   it("keeps the tail of a wrapped Session Goal item through a merge", () => {
     // The stored summary is wrapped at 120 chars, and the per-section merges
     // read only "- " lines, so every continuation line was dropped: a long goal
@@ -274,6 +302,12 @@ describe("compile", () => {
     });
     expect(r).toContain("earlier lines omitted");
     expect(r).toContain("latest");
+  });
+
+  it("keeps exactly one recall note through repeated merges", () => {
+    let summary = compile({ messages: [userMsg("first") ] });
+    for (let i = 0; i < 4; i++) summary = compile({ messages: [userMsg(`cycle ${i}`)], previousSummary: summary });
+    expect(summary.match(/Use `vcc_recall` to search/g)?.length).toBe(1);
   });
 
   it("wraps final output including recall note", () => {
@@ -309,6 +343,20 @@ describe("ranked additional summary sections", () => {
 });
 
 describe("compile fileOps wiring", () => {
+  it("caps merged file entries, deduplicates normalized paths, and filters artifacts", () => {
+    const oldFiles = Array.from({ length: 15 }, (_, i) => `- Read: src/old-${i}.ts — Read`).join("\n");
+    const previousSummary = `[Files And Changes]\n${oldFiles}\n\n---\n\n[user]\nold`;
+    const fileOps = {
+      readFiles: ["/repo/src/old-0.ts", "tmp/agent-worktrees/wt/src/x.ts", "src/.agent-brief.md", ".pi-subagents/artifacts/result.json", "src/fresh.ts"],
+    };
+    const out = compile({ messages: [userMsg("check files")], previousSummary, fileOps });
+    const section = out.slice(out.indexOf("[Files And Changes]"), out.indexOf("\n\n---"));
+    expect(section.match(/^- (?:Modified|Created|Read):/gm)?.length).toBeLessThanOrEqual(15);
+    expect(section).toContain("src/fresh.ts");
+    expect(section.match(/old-0\.ts/g)?.length).toBe(1);
+    expect(section).not.toMatch(/agent-worktrees|agent-brief\.md|pi-subagents\/artifacts/);
+  });
+
   it("renders hook-provided file ops in the summary", () => {
     // Guards the seam: CompileInput.fileOps -> buildSections -> extractFiles.
     // Without it the hook's authoritative read/modified sets are silently dropped.

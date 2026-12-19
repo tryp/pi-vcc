@@ -15,7 +15,7 @@ export interface CompileInput {
   messages: (Message | NormalizableMessage)[];
   previousSummary?: string;
   fileOps?: FileOps;
-  additionalHeaderSections?: Partial<Record<"Resume Point" | "Where To Look", string>>;
+  additionalHeaderSections?: Partial<Record<"Resume Point" | "Where To Look" | "Omission Manifest" | "Boundary Continuity", string>>;
   /**
    * Session-global `#N` index per message position, parallel to `messages`.
    * A missing entry renders no ref (fail-closed). Omitted -> legacy positional
@@ -28,7 +28,7 @@ export interface RankedCompileInput extends CompileInput {
   ranking?: BriefRankingOptions;
 }
 
-const HEADER_NAMES = ["Session Goal", "Open Tasks", "Files And Changes", "Commits", "Outstanding Context", "User Preferences", "Resume Point", "Where To Look"];
+const HEADER_NAMES = ["Session Goal", "Open Tasks", "Files And Changes", "Commits", "Outstanding Context", "User Preferences", "Resume Point", "Where To Look", "Omission Manifest", "Boundary Continuity"];
 
 const SEPARATOR = "\n\n---\n\n";
 
@@ -75,15 +75,9 @@ export const briefOf = (text: string): string => splitSummary(text).brief;
  * section for exactly two reasons: a later cycle records it resolved, or it is
  * older than `OUTSTANDING_MAX_ITEMS` and falls off the end of the list.
  *
- * This section used to be fresh-only, on the theory that a stale blocker is
- * worse than a missing one. The corpus says otherwise: across 60 multi-cycle
- * sessions the section vanished between consecutive cycles 79 times, and the
- * extractor only ever sees the last 30 blocks, so an unresolved task declared
- * earlier had no route into the next summary at all. The section is the only
- * one meant to carry outstanding work, so dropping it silently is the larger
- * error. There is deliberately no age-out: the item cap already bounds the
- * section, and an age-out would need the carry count persisted through the
- * rendered text, which makes the summary's own prose load-bearing state.
+ * This section carries blockers across cuts the extractor can no longer see,
+ * but each carried item ages in a compact marker and expires after a bounded
+ * number of merges. Fresh items are unaged and take priority under the cap.
  */
 export const OUTSTANDING_MAX_ITEMS = 8;
 /** The marker `build-sections` writes ahead of a line that records completion. */
@@ -102,7 +96,11 @@ const parseOutstandingItems = (text: string): string[] =>
     .filter(Boolean);
 
 /** The comparison key: whitespace and bullet noise removed, case folded. */
-const outstandingKey = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+const OUTSTANDING_AGE_RE = /\s*<!--vcc-age:(\d+)-->/;
+const OUTSTANDING_MAX_AGE = 5;
+const outstandingAge = (text: string): number => Number(OUTSTANDING_AGE_RE.exec(text)?.[1] ?? 0);
+const withoutOutstandingAge = (text: string): string => text.replace(OUTSTANDING_AGE_RE, "").trim();
+const outstandingKey = (text: string): string => withoutOutstandingAge(text).replace(/\s+/g, " ").trim().toLowerCase();
 
 /** The subject an item is about: its first few words, which survive restatement. */
 const outstandingSubject = (text: string): string =>
@@ -128,7 +126,9 @@ const mergeOutstandingItems = (prev: string, fresh: string): string => {
   const carried = new Map<string, CarriedOutstandingItem>();
   for (const item of parseOutstandingItems(prev)) {
     const key = outstandingKey(item);
-    if (!carried.has(key)) carried.set(key, { text: item });
+    const age = outstandingAge(item) + 1;
+    if (age >= OUTSTANDING_MAX_AGE) continue;
+    if (!carried.has(key)) carried.set(key, { text: `${withoutOutstandingAge(item)} <!--vcc-age:${age}-->` });
   }
 
   const freshItems = parseOutstandingItems(fresh);
@@ -145,8 +145,7 @@ const mergeOutstandingItems = (prev: string, fresh: string): string => {
   // a reworded resolution ("lane13 landed on master") does not retire "lane13
   // blocking on review", because matching on a shared identifier would also
   // retire an unrelated job (117 against 121 in one session on the corpus). A
-  // blocker that is never restated verbatim stays in the section until the cap
-  // pushes it out; that is the section's stated behaviour, not a leak.
+  // blocker that is never restated verbatim is aged out after bounded merges.
   for (const resolution of resolutions) {
     const resolutionTag = outstandingTag(resolution);
     for (const key of [...carried.keys()]) {
@@ -162,10 +161,8 @@ const mergeOutstandingItems = (prev: string, fresh: string): string => {
 
   const outstanding = freshItems.filter((item) => !item.startsWith(RESOLVED_MARKER));
   const freshKeys = new Set(outstanding.map(outstandingKey));
-  // Oldest first, so the cap below drops the oldest rather than the newest.
-  // With fresh items ahead of the carried ones, a full section (8 items) threw
-  // away the blocker just discovered; the corpus reaches the cap in 2 of 3,626
-  // summaries, so this is rare but exactly the case the section exists for.
+  // Fresh items follow carried ones, so the cap retains the newest items and
+  // never crowds out a blocker first seen this cycle.
   const merged: string[] = [];
   for (const [key, record] of carried) {
     if (freshKeys.has(key)) continue;
@@ -265,6 +262,10 @@ const mergeHeaderSection = (header: string, prev: string, fresh: string): string
     return mergeFileLines(prev, fresh);
   }
 
+  // These are cycle-produced manifests, not bullet lists. Refresh them from the
+  // new cycle instead of applying the preference/goals bullet parser.
+  if (header === "Omission Manifest" || header === "Boundary Continuity") return fresh || prev;
+
   // Session Goal, User Preferences: line-level dedup, cap
   const isClean = (l: string) => l.startsWith("- ") && !l.includes("<skill") && !l.includes("</skill");
   const prevLines = prev.split("\n").filter(isClean);
@@ -273,7 +274,11 @@ const mergeHeaderSection = (header: string, prev: string, fresh: string): string
     ? dedupCommitLines([...prevLines, ...freshLines])
     : [...new Set([...prevLines, ...freshLines])];
   const CAP = header === "Session Goal" ? 8 : header === "Commits" ? COMMITS_CAP : 15;
-  const capped = combined.length > CAP ? combined.slice(-CAP) : combined;
+  const capped = combined.length > CAP
+    ? header === "Session Goal"
+      ? [...combined.slice(0, 1), ...combined.slice(-(CAP - 1))]
+      : combined.slice(-CAP)
+    : combined;
   if (capped.length === 0) return "";
   return `[${header}]\n${capped.join("\n")}`;
 };
@@ -326,16 +331,36 @@ const parseFileEntries = (line: string): FileEntry[] => {
 
 /** Merge Files And Changes by path, keeping most recent information */
 const mergeFileLines = (prev: string, fresh: string): string => {
-  // Collect entries: fresh takes priority, then prev
+  // Collect entries: fresh takes priority, then prev. Normalize absolute and
+  // relative spellings so the same file cannot consume multiple slots.
   const entries = new Map<string, FileEntry>();
+  const freshPaths = new Set<string>();
+  const normalizedPath = (path: string): string => {
+    const normalized = path.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/\.($|\/)/g, "/").replace(/\/[^/]+\/\.\.($|\/)/g, "/");
+    return normalized.replace(/^\/+/, "").replace(/\/$/, "");
+  };
+  const artifactPath = (path: string): boolean => {
+    const p = normalizedPath(path);
+    return /(^|\/)tmp\/agent-worktrees(?:\/|$)/.test(p)
+      || /(^|\/)\.agent-brief\.md$/.test(p)
+      || /(^|\/)\.pi-subagents\/artifacts(?:\/|$)/.test(p);
+  };
 
   const collect = (text: string, isFresh: boolean) => {
     for (const line of text.split("\n")) {
       for (const entry of parseFileEntries(line)) {
-        if (!entry.path) continue;
+        if (!entry.path || artifactPath(entry.path)) continue;
+        const key = normalizedPath(entry.path);
+        const existingKey = [...entries.keys()].find((candidate) =>
+          candidate === key || candidate.endsWith(`/${key}`) || key.endsWith(`/${candidate}`));
+        const canonical = existingKey ?? key;
         // Fresh entries override; prev entries fill gaps
-        if (!entries.has(entry.path) || isFresh) {
-          entries.set(entry.path, entry);
+        if (!entries.has(canonical) || isFresh) {
+          if (isFresh) {
+            entries.delete(canonical);
+            freshPaths.add(canonical);
+          }
+          entries.set(canonical, { ...entry, path: canonical });
         }
       }
     }
@@ -374,7 +399,9 @@ const mergeFileLines = (prev: string, fresh: string): string => {
 
   const allLines = [...modifiedLines, ...createdLines, ...readLines];
   if (allLines.length === 0) return "";
-  return `[Files And Changes]\n${allLines.join("\n")}`;
+  const pathOf = (line: string): string => line.match(/^- (?:Modified|Created|Read): (.+?)(?: — |$)/)?.[1] ?? "";
+  const capped = allLines.sort((a, b) => Number(freshPaths.has(pathOf(b))) - Number(freshPaths.has(pathOf(a)))).slice(0, 15);
+  return `[Files And Changes]\n${capped.join("\n")}`;
 };
 
 const mergeBriefTranscript = (prev: string, fresh: string): string => {
@@ -397,16 +424,38 @@ const capBriefToLineBudget = (text: string, maxLines: number): string => {
   return `...(${omitted} earlier lines omitted)\n\n${clean.join("\n")}`;
 };
 
-const mergeBriefTranscriptWithFreshBudget = (prev: string, fresh: string): string => {
-  if (!prev) return fresh;
-  if (!fresh) return capBrief(prev);
-  const freshLines = briefLineCount(fresh);
-  const remainingPrevLines = Math.max(0, BRIEF_MAX_LINES - freshLines);
-  const prevTail = capBriefToLineBudget(prev, remainingPrevLines);
-  return prevTail ? `${prevTail}\n\n${fresh}` : fresh;
+const transientBriefBlock = (block: string): boolean =>
+  /\[(?:job:|notification:|recall note)|autonomous-wake|job progress:|<callback>|awaiting your decision|no output for/i.test(block);
+
+const mergeBriefTranscriptWithFreshBudget = (prev: string, fresh: string, maxChars?: number): string => {
+  if (maxChars === undefined) {
+    if (!prev) return fresh;
+    if (!fresh) return capBrief(prev);
+    const freshLines = briefLineCount(fresh);
+    const remainingPrevLines = Math.max(0, BRIEF_MAX_LINES - freshLines);
+    const prevTail = capBriefToLineBudget(prev, remainingPrevLines);
+    return prevTail ? `${prevTail}\n\n${fresh}` : fresh;
+  }
+  const freshBlocks = fresh.split(/\n\n(?=\[)/).filter(Boolean);
+  const previousBlocks = prev.split(/\n\n(?=\[)/).filter(Boolean);
+  const keepFresh = freshBlocks.join("\n\n");
+  let remaining = Math.max(0, maxChars - keepFresh.length - (keepFresh ? 2 : 0));
+  if (!remaining) return keepFresh;
+  const candidates = previousBlocks
+    .map((text, index) => ({ text, index, transient: transientBriefBlock(text) }))
+    .sort((a, b) => Number(a.transient) - Number(b.transient) || b.index - a.index);
+  const selected: typeof candidates = [];
+  for (const candidate of candidates) {
+    const cost = candidate.text.length + (selected.length || keepFresh ? 2 : 0);
+    if (cost > remaining) continue;
+    selected.push(candidate);
+    remaining -= cost;
+  }
+  const carried = selected.sort((a, b) => a.index - b.index).map((item) => item.text).join("\n\n");
+  return carried ? `${carried}${keepFresh ? `\n\n${keepFresh}` : ""}` : keepFresh;
 };
 
-const mergePrevious = (prev: string, fresh: string, options: { preserveFreshBrief?: boolean } = {}): string => {
+const mergePrevious = (prev: string, fresh: string, options: { preserveFreshBrief?: boolean; maxBriefChars?: number } = {}): string => {
   // Merge header sections
   const headers = HEADER_NAMES
     .map((header) => {
@@ -425,7 +474,7 @@ const mergePrevious = (prev: string, fresh: string, options: { preserveFreshBrie
   const prevBrief = briefOf(prev);
   const freshBrief = briefOf(fresh);
   const mergedBrief = options.preserveFreshBrief
-    ? mergeBriefTranscriptWithFreshBudget(prevBrief, freshBrief)
+    ? mergeBriefTranscriptWithFreshBudget(prevBrief, freshBrief, options.maxBriefChars)
     : mergeBriefTranscript(prevBrief, freshBrief);
 
   const parts: string[] = [];
@@ -443,6 +492,7 @@ interface CompileWithBriefBlocksOptions {
   briefBlocksFor?: (blocks: ReturnType<typeof normalize>) => ReturnType<typeof normalize>;
   capFreshBrief?: boolean;
   preserveFreshBriefOnMerge?: boolean;
+  maxBriefChars?: number;
 }
 
 const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBlocksOptions = {}): string => {
@@ -460,9 +510,10 @@ const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBl
     .filter(([, body]) => typeof body === "string" && body.trim())
     .map(([name, body]) => `[${name}]\n${body!.trim()}`);
   if (additional.length) {
+    const hasHeader = HEADER_LINE_RE.test(fresh.split("\n", 1)[0] ?? "");
     const separatorAt = fresh.indexOf(SEPARATOR);
-    const headers = separatorAt < 0 ? fresh : fresh.slice(0, separatorAt);
-    const brief = separatorAt < 0 ? "" : fresh.slice(separatorAt);
+    const headers = hasHeader ? (separatorAt < 0 ? fresh : fresh.slice(0, separatorAt)) : "";
+    const brief = hasHeader ? (separatorAt < 0 ? "" : fresh.slice(separatorAt)) : fresh;
     fresh = [headers, ...additional].filter(Boolean).join("\n\n") + brief;
   }
   // Strip any legacy RECALL_NOTE baked into prev summary (pre-fix format)
@@ -470,7 +521,7 @@ const compileWithBriefBlocks = (input: CompileInput, options: CompileWithBriefBl
   const prev = input.previousSummary
     ? stripRecallNote(input.previousSummary)
     : undefined;
-  const merged = prev ? mergePrevious(prev, fresh, { preserveFreshBrief: options.preserveFreshBriefOnMerge }) : fresh;
+  const merged = prev ? mergePrevious(prev, fresh, { preserveFreshBrief: options.preserveFreshBriefOnMerge, maxBriefChars: options.maxBriefChars }) : fresh;
   if (!merged) return "";
   // Markers are merge instructions; they must not reach the model as prose.
   const withoutMarkers = merged
@@ -507,13 +558,15 @@ export const compileRanked = (input: RankedCompileInput): string => {
     }),
     capFreshBrief: false,
     preserveFreshBriefOnMerge: true,
+    maxBriefChars: ranking?.maxBriefCharsCeiling,
   });
 };
 
 const stripRecallNote = (text: string): string => {
-  // Remove trailing RECALL_NOTE (and any separators surrounding it) if present.
-  // Handles both current format (---\n\nNOTE) and bare trailing NOTE.
-  const idx = text.lastIndexOf(RECALL_NOTE);
+  // wrapLongLines can split the note across indented continuation lines.
+  const normalized = text.replace(/\n[ \t]+(?=\S)/g, " ");
+  const noteStart = RECALL_NOTE.slice(0, 48);
+  const idx = normalized.lastIndexOf(noteStart);
   if (idx < 0) return text;
-  return text.slice(0, idx).replace(/\s*(?:\n\n---\n\n)?\s*$/, "").trimEnd();
+  return normalized.slice(0, idx).replace(/\s*(?:\n\n---\n\n)?\s*$/, "").trimEnd();
 };
