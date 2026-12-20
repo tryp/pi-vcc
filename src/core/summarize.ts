@@ -255,12 +255,12 @@ const mergeHeaderSection = (header: string, prev: string, fresh: string): string
   // whose cut does not produce a replacement pointer.
   if (header === "Resume Point" || header === "Where To Look") return fresh || prev;
   if (!prev) return fresh;
-  if (!fresh) return prev;
-
-  // Files And Changes: merge by category (Modified/Created/Read), dedup paths
+  // Files And Changes merges even when the fresh cycle saw none: carried
+  // paths remain useful pointers, but their old per-cycle status is stale.
   if (header === "Files And Changes") {
     return mergeFileLines(prev, fresh);
   }
+  if (!fresh) return prev;
 
   // These are cycle-produced manifests, not bullet lists. Refresh them from the
   // new cycle instead of applying the preference/goals bullet parser.
@@ -354,13 +354,15 @@ const mergeFileLines = (prev: string, fresh: string): string => {
         const existingKey = [...entries.keys()].find((candidate) =>
           candidate === key || candidate.endsWith(`/${key}`) || key.endsWith(`/${candidate}`));
         const canonical = existingKey ?? key;
-        // Fresh entries override; prev entries fill gaps
+        // Fresh entries override; prev entries fill gaps. A carried status is a
+        // snapshot from the cycle that saw the edit, not a current assertion:
+        // keep the path pointer but drop the stale "done"/"needs fix" claim.
         if (!entries.has(canonical) || isFresh) {
           if (isFresh) {
             entries.delete(canonical);
             freshPaths.add(canonical);
           }
-          entries.set(canonical, { ...entry, path: canonical });
+          entries.set(canonical, { ...entry, path: canonical, status: isFresh ? entry.status : undefined });
         }
       }
     }

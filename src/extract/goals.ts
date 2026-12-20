@@ -36,7 +36,6 @@ const MAX_GOAL_CHARS = 200;
 const isSubstantiveGoal = (text: string): boolean => {
   const t = text.trim();
   if (t.length <= 5) return false;
-  if (t.length > MAX_GOAL_CHARS) return false;
   if (NOISE_SHORT_RE.test(t) || CONTINUATION_BOILERPLATE_RE.test(t)) return false;
   if (NON_GOAL_RE.test(t)) return false;
   return true;
@@ -59,8 +58,12 @@ export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
     if (!text) continue;
     const rawLines = nonEmptyLines(text);
     const truncated = truncateAtTemplate(rawLines);
+    // A one-line user request can be longer than MAX_GOAL_CHARS (observed:
+    // a 448-char original prompt was dropped while the short standing-brief
+    // lines below it became the Session Goal). Keep substantive prose and clip
+    // it, rather than rejecting the line outright.
     const lines = collapseSkillLines(truncated.filter(isSubstantiveGoal))
-      .map(stripLeadingBullet)
+      .map((l) => clip(stripLeadingBullet(l), MAX_GOAL_CHARS))
       .filter((l) => l.length > 5);
     if (lines.length === 0) continue;
 
@@ -71,9 +74,9 @@ export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
 
     const leading = text.slice(0, LEADING_CHARS);
     if (SCOPE_CHANGE_RE.test(leading)) {
-      latestScopeChange = lines.slice(0, 3).map((l) => clip(l, MAX_GOAL_CHARS));
+      latestScopeChange = lines.slice(0, 3);
     } else if (TASK_RE.test(leading) && lines[0].length > 15) {
-      latestScopeChange = lines.slice(0, 2).map((l) => clip(l, MAX_GOAL_CHARS));
+      latestScopeChange = lines.slice(0, 2);
     }
   }
 

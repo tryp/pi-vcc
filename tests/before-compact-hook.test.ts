@@ -1629,6 +1629,34 @@ describe("registerBeforeCompactHook: custom_message reaches the summarizer", () 
   });
 });
 
+test("rolling compaction derives resume metadata from the live retained range", () => {
+  setConfig({ debug: false, overrideDefaultCompaction: true, keepUserTurns: 5, smartKeepTail: true });
+  const { pi, invokeBefore } = createMockPi();
+  registerBeforeCompactHook(pi);
+  const previous = comp("c0", "u1");
+  const entries = [
+    msg("u1", "user", "Original task: inspect the cache expiry behaviour and report the failures."),
+    msg("a1", "assistant", "Analyzing the failure in detail."),
+    msg("u2", "user", "Second user question with enough detail to be substantive."),
+    msg("a2", "assistant", "Second response with enough detail to be retained."),
+    previous,
+    msg("u3", "user", "Current work question with enough detail to be substantive."),
+    msg("a3", "assistant", "The current investigation is still running."),
+    msg("u4", "user", "Next user turn to keep."),
+    msg("a4", "assistant", "Continuing the current work."),
+    msg("u5", "user", "Another user turn to keep."),
+    msg("a5", "assistant", "Another assistant response to keep."),
+    msg("u6", "user", "Latest prompt."),
+    msg("a6", "assistant", "Latest reply."),
+  ];
+  const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "cache-expiry", willRetry: false }));
+  const summary = result.compaction.summary;
+  expect(summary).not.toContain("summarized entries unknown..unknown");
+  expect(summary).not.toContain('vcc_recall({query:"unknown"})');
+  expect(summary).toContain("Original task: inspect the cache expiry behaviour");
+});
+
+
 describe("registerBeforeCompactHook: diagnostic write failures", () => {
   afterEach(() => {
     if (existsSync(CONFIG_PATH)) unlinkSync(CONFIG_PATH);

@@ -355,6 +355,13 @@ describe("ranked additional summary sections", () => {
     expect(merged).toContain("unique_resume_payload");
     expect(merged).toContain("Boundary id first-kept-42");
   });
+  it("drops a stale carried file status but keeps the path pointer", () => {
+    const previousSummary = "[Files And Changes]\n- Modified: doc/todo.md — Edited (3 edits). Status: needs fix\n\n---\n\n[user]\nold";
+    const r = compile({ messages: [userMsg("continue")], previousSummary });
+    const section = r.slice(r.indexOf("[Files And Changes]"), r.indexOf("\n\n---"));
+    expect(section).toContain("doc/todo.md");
+    expect(section).not.toContain("Status: needs fix");
+  });
 });
 
 describe("compile fileOps wiring", () => {

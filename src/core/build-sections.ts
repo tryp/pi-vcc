@@ -33,6 +33,37 @@ const BLOCKER_RE =
 const TRANSIENT_NOTICE_RE = /(?:\[job:|\[notification:|\[intercom:|\[subagent:|autonomous[- ]wake|job progress:|<callback>)/i;
 const ACTIONABLE_RE = /\b(?:need(?:s)? to|must|should|todo|to do|still need|will fix|investigat(?:e|ing)|reproduc(?:e|tion)|pending|awaiting|blocked on|cannot proceed|still failing|fixture is missing|not found)\b/i;
 
+const FAILURE_LINE_RE = /\b(error|failed|failure|assert(?:ion)?|fatal|traceback|exit(?:ed)?\s*(?:code)?\s*\d+|effective exit\s*=?\s*\d+)\b/i;
+const COMMIT_OUTPUT_LINE_RE = /^[0-9a-f]{7,12}\s/;
+const EFFECTIVE_COMMAND_RE = /^Effective command:/i;
+
+/**
+ * Pick the line that explains a failed tool result. A wrapper can contain a
+ * long command preamble and unrelated output lines with words like "error"
+ * (for example a git-log subject "fix ... without a usage error"), so match
+ * strong failure markers from the bottom and ignore commit-hash output.
+ */
+const causalFailureLine = (text: string): string => {
+  const lines = (text || "").split("\n").map((line) => line.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (COMMIT_OUTPUT_LINE_RE.test(line)) continue;
+    if (EFFECTIVE_COMMAND_RE.test(line)) {
+      const exits = [...line.matchAll(/Effective exit\s*=\s*(\d+)/gi)];
+      const failed = exits.find((match) => match[1] !== "0");
+      if (failed && failed.index !== undefined) return clipSentence(line.slice(failed.index), 200);
+      continue;
+    }
+    const effectiveExit = /Effective exit\s*=\s*(\d+)/i.exec(line);
+    if (effectiveExit) {
+      if (effectiveExit[1] !== "0") return clipSentence(line.slice(effectiveExit.index), 200);
+      continue;
+    }
+    if (FAILURE_LINE_RE.test(line)) return clipSentence(line, 200);
+  }
+  return clipSentence(firstLine(text || "(no output)", 200), 200);
+};
+
 const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
   const items: string[] = [];
   const tail = blocks.slice(-30);
@@ -40,14 +71,14 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
   for (const b of tail) {
     if ("text" in b && TRANSIENT_NOTICE_RE.test(b.text || "") && !/completed|resolved|failed/i.test(b.text || "")) continue;
     if (b.kind === "tool_result" && b.isError) {
-      const causal = (b.text || "").split("\n").reverse().find((line) => /\b(error|failed|assert|exit(?:ed)?\s*(?:code)?\s*\d+)\b/i.test(line)) || firstLine(b.text, 150);
+      const causal = causalFailureLine(b.text || "");
       const clipped = `[${b.name}] ${causal}`;
       if (!items.includes(clipped)) items.push(clipped);
       continue;
     }
 
     if (b.kind === "bash" && b.exitCode != null && b.exitCode !== 0) {
-      const causal = (b.output || "").split("\n").reverse().find((line) => /\b(error|failed|assert|exit(?:ed)?\s*(?:code)?\s*\d+)\b/i.test(line)) || firstLine(b.output || "(no output)", 150);
+      const causal = causalFailureLine(b.output || "(no output)");
       const command = (b.command || "").trim();
       const clipped = `[bash exit ${b.exitCode}] ${command ? `${firstLine(command, 90)} — ` : ""}${causal}`;
       if (!items.includes(clipped)) items.push(clipped);

@@ -125,4 +125,19 @@ describe("buildSections", () => {
     const r = buildSections({ blocks });
     expect(r.filesAndChanges).toEqual([]);
   });
+  it("ignores a non-failure git-log subject and reports the real failed pipeline stage", () => {
+    const wrapped = [
+      'Effective command: "git log --oneline master -30 -- scripts/land_branch.py | head -30; echo ---; grep -rn \"focused-selection\" doc/research/2026-12-19"',
+      "Every shell limiter was preserved, so the output below is already the requested view.",
+      "58d1ad892 fix: refuse the parallel focused-test override without xdist, not with a usage error",
+      "Pipeline exits (segment 1): Effective exit=0 (all stages succeeded).",
+      "Pipeline exits (segment 2): Effective exit=2 from stage 1 \"grep -rn ...\" (first nonzero stage).",
+    ].join("\n");
+    const blocks: NormalizedBlock[] = [
+      { kind: "tool_result", name: "bash", text: wrapped, isError: true },
+    ];
+    const context = buildSections({ blocks }).outstandingContext.join("\n");
+    expect(context).toContain("Effective exit=2");
+    expect(context).not.toContain("58d1ad892");
+  });
 });

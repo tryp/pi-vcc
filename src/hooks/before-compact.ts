@@ -528,14 +528,31 @@ export const boundaryCapsule = (summarizedEntries: any[], retainedEntries: any[]
   return `Tail continuity (tail is raw; dependencies from summary may be uncertain):\n${cappedBoundaryItems(items)}`;
 };
 
-const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, afterCompactionIdx: number) => {
-  const foundKeptIdx = firstKeptEntryId
+const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, lastCompactionIdx: number) => {
+  const keptIdx = firstKeptEntryId
     ? branchEntries.findIndex((entry) => entry.id === firstKeptEntryId)
     : branchEntries.length;
-  const keptIdx = foundKeptIdx;
   if (keptIdx < 0) return {};
-  const startIdx = Math.max(0, afterCompactionIdx + 1);
-  const summarizedEntries = branchEntries.slice(startIdx, keptIdx);
+  // The live range this compaction summarized starts at the previous
+  // compaction's kept boundary, not at the previous compaction entry itself.
+  // With smart-keep the new cut can land before that entry; slicing from
+  // `lastCompactionIdx + 1` then produced an empty range and `unknown..unknown`
+  // metadata. Keep custom entries too: liveness telemetry and notices are
+  // pointers the Where To Look section needs.
+  let startIdx = 0;
+  if (lastCompactionIdx >= 0) {
+    const previousCompaction = branchEntries[lastCompactionIdx];
+    const previousKeptIdx = previousCompaction?.firstKeptEntryId
+      ? branchEntries.findIndex((entry) => entry.id === previousCompaction.firstKeptEntryId)
+      : -1;
+    startIdx = previousKeptIdx >= 0 ? previousKeptIdx : lastCompactionIdx + 1;
+  }
+  const summarizedEntries = branchEntries
+    .slice(startIdx, keptIdx)
+    .filter((entry) => entry.type !== "compaction");
+  const retainedEntries = branchEntries
+    .slice(keptIdx)
+    .filter((entry) => entry.type !== "compaction");
   const keptIds = new Set(branchEntries.slice(keptIdx).map((entry) => entry.id));
   const lastAssistant = [...branchEntries.slice(startIdx)].reverse().find(
     (entry) => entry.type === "message" && entry.message?.role === "assistant",
@@ -548,7 +565,7 @@ const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, aft
   const boundary = `summarized entries ${firstId}..${lastId} (${messageCount} messages); first kept entry id ${firstKeptEntryId || "none (entire active branch summarized)"}`;
   const manifest = buildOmissionManifest(firstId, lastId, messageCount, firstKeptEntryId, recallQuery);
   sections["Omission Manifest"] = manifest;
-  sections["Boundary Continuity"] = boundaryCapsule(summarizedEntries, branchEntries.slice(keptIdx));
+  sections["Boundary Continuity"] = boundaryCapsule(summarizedEntries, retainedEntries);
   sections["Where To Look"] = renderWhereToLook(boundary, summarizedEntries);
 
   if (lastAssistant && !keptIds.has(lastAssistant.id)) {
@@ -562,8 +579,8 @@ const resumePointSections = (branchEntries: any[], firstKeptEntryId: string, aft
       const target = args.file_path ?? args.path ?? args.command ?? args.cmd ?? JSON.stringify(args);
       return `- ${part.name}: ${String(target).replace(/\s+/g, " ").slice(0, 300)}`;
     });
-    const lastAssistantIdx = branchEntries.findIndex((entry) => entry.id === lastAssistant.id);
-    const toolResult = branchEntries.slice(lastAssistantIdx + 1, keptIdx).reverse().find(
+    const lastAssistantIdx = summarizedEntries.findIndex((entry) => entry.id === lastAssistant.id);
+    const toolResult = summarizedEntries.slice(lastAssistantIdx + 1).reverse().find(
       (entry) => entry.type === "message" && entry.message?.role === "toolResult",
     );
     const resultText = toolResult

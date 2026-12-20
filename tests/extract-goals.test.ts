@@ -138,4 +138,14 @@ describe("extractGoals", () => {
     expect(goals).toContain("[Scope change]");
     expect(goals.some((g) => g.includes("signup page"))).toBe(true);
   });
+
+  it("keeps a long single-line request as a clipped goal instead of dropping it", () => {
+    const prompt = "Please research existing tools that we should leverage for coverage- or AST-based selection of what tests are valuable to run on a change and preserve the exact reasoning behind any recommendation while keeping each item concise enough for the session summary budget";
+    const goals = extractGoals([
+      { kind: "user", text: `${prompt}\n\n---\n\nStanding brief for this request.\n\n**Don't get bogged down in minutiae.** You are here to provide expert` },
+    ]);
+    expect(goals[0]).toStartWith("Please research existing tools");
+    expect(goals[0]?.length).toBeLessThanOrEqual(200);
+    expect(goals.some((g) => g.includes("Standing brief"))).toBe(true);
+  });
 });
