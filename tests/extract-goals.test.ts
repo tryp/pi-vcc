@@ -139,6 +139,24 @@ describe("extractGoals", () => {
     expect(goals.some((g) => g.includes("signup page"))).toBe(true);
   });
 
+  it("rejoins a hard-wrapped prompt paragraph instead of filling the goal cap with fragments", () => {
+    const prompt = [
+      "**Standing brief.** Read `.pi/prompts/sippi.md` and apply its standing operating",
+      "brief verbatim. That file is the authority for how to judge, dispatch, and",
+      "report, and it is not copied here — one copy, no drift. Repository rules it",
+      "cannot override are in `AGENTS.md`, `.pi/AGENTS.md`, and",
+      "`doc/reference/agent-workflow.md`.",
+      "",
+      "Rank executable candidates by what a number against a named reference can",
+      "change. Prefer the step that retires a lane over one that adds a diagnostic;",
+    ].join("\n");
+    const goals = extractGoals([{ kind: "user", text: prompt }]);
+    expect(goals).toHaveLength(2);
+    expect(goals[0]).toStartWith("**Standing brief.** Read");
+    expect(goals[0]?.length).toBeLessThanOrEqual(200);
+    expect(goals[1]).toContain("Prefer the step that retires a lane");
+  });
+
   it("keeps a long single-line request as a clipped goal instead of dropping it", () => {
     const prompt = "Please research existing tools that we should leverage for coverage- or AST-based selection of what tests are valuable to run on a change and preserve the exact reasoning behind any recommendation while keeping each item concise enough for the session summary budget";
     const goals = extractGoals([

@@ -332,15 +332,23 @@ const collectWhereToLookPointers = (entries: any[]) => {
     let childPathAdded = false;
     for (const text of textFromEntry(entry)) {
       collectJobIds(text, jobs);
-      const sourcePattern = /\bSource:\s*([^\s]+)/gi;
-      const chunkPattern = /\bFirst chunk id:\s*([^\s]+)/gi;
-      const sourceMatches = [...text.matchAll(sourcePattern)];
-      const chunkMatches = [...text.matchAll(chunkPattern)];
-      sourceMatches.forEach((sourceMatch, index) => {
-        const nextSourceIndex = sourceMatches[index + 1]?.index ?? text.length;
-        const chunkMatch = chunkMatches.find((match) => match.index! > sourceMatch.index! && match.index! < nextSourceIndex);
-        const sourceId = sourceMatch[1];
-        addUnique(sourcePointers, chunkMatch ? `${sourceId} (first chunk ${chunkMatch[1]})` : sourceId);
+      // Anchor to the sidecar notice's own line and reject code/prose that merely
+      // contains `source:` (for example TypeScript parameters or "Production
+      // source:"). A token also has to look like an identifier, not punctuation
+      // or a fenced path.
+      const sourcePattern = /(?:^|\n)[ \t]*Source:\s*([^\s`"',;]+)/g;
+      const chunkPattern = /(?:^|\n)[ \t]*First chunk id:\s*([^\s`"',;]+)/g;
+      const cleanId = (token: string) => token.replace(/[.,;:]+$/, "");
+      const sourceMatches = [...text.matchAll(sourcePattern)]
+        .map((match) => ({ match, id: cleanId(match[1]) }))
+        .filter(({ id }) => /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id));
+      const chunkMatches = [...text.matchAll(chunkPattern)]
+        .map((match) => ({ match, id: cleanId(match[1]) }))
+        .filter(({ id }) => /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id));
+      sourceMatches.forEach(({ match: sourceMatch, id: sourceId }, index) => {
+        const nextSourceIndex = sourceMatches[index + 1]?.match.index ?? text.length;
+        const chunkMatch = chunkMatches.find(({ match }) => match.index! > sourceMatch.index! && match.index! < nextSourceIndex);
+        addUnique(sourcePointers, chunkMatch ? `${sourceId} (first chunk ${chunkMatch.id})` : sourceId);
       });
       const pathPatterns = [
         /(?:^|\n)\s*Async dir:\s*([^\r\n]+)/gim,
@@ -502,12 +510,30 @@ export const buildOmissionManifest = (firstId: string, lastId: string, messageCo
     : `SUMMARIZED entries; messages=${messageCount}; vcc_recall({query:""}); first kept entry id none; RAW_RETAINED_TAIL starts at entry none`;
 };
 
+const cleanBoundaryPath = (raw: string): string =>
+  raw
+    .replace(/^[`"'(\[{]+/, "")
+    .replace(/[`"')\]},.;:!?]+$/, "");
+
+const isPlausibleBoundaryPath = (raw: string): boolean => {
+  const path = cleanBoundaryPath(raw);
+  if (!path || path.length > 500) return false;
+  if (path.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return false;
+  if (path.startsWith("/")) {
+    const segments = path.split("/").filter(Boolean);
+    return segments.length >= 2 && !segments.some((segment) => /[?<>]/.test(segment));
+  }
+  return /^[\w.-]+(?:\/[\w.-]+)+\.[A-Za-z0-9]+$/.test(path);
+};
+
 export const boundaryCapsule = (summarizedEntries: any[], retainedEntries: any[]): string => {
   const rawTail = retainedEntries.slice(0, 30).map(textFromMessage).join("\n").slice(-6_000);
   const references = [...rawTail.matchAll(/\b(?:this|that|these|those|it|they|above|below|former|latter)\b[^\n.!?]{0,90}/gi)]
     .map((match) => `Tail deictic: ${match[0].trim()}`);
   const prior = summarizedEntries.slice(-30).map(textFromMessage).join("\n").slice(-6_000);
-  const paths = [...prior.matchAll(/(?:\/[^\s\"'<>]+|(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]+)/g)].map((m) => m[0]);
+  const paths = [...prior.matchAll(/(?:\/[^\s\"'<>]+|(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]+)/g)]
+    .map((match) => cleanBoundaryPath(match[0]))
+    .filter(isPlausibleBoundaryPath);
   const latestPath = paths.at(-1);
   const lastAssistant = [...summarizedEntries].reverse().find((entry) => entry.type === "message" && entry.message?.role === "assistant");
   // Prefer the live task list over prose: tau's `task` tool publishes the whole
@@ -833,32 +859,68 @@ export function buildOwnCut(
   };
 }
 
-// Find a budget crossing and prefer a user anchor at or after it. If the active
-// window has no such anchor, the caller may retain only a complete in-flight
-// tool pair; arbitrary assistant text is already represented by the summary.
-export const findBudgetCutIndex = (
+// Find the point where the recent tail first reaches maxTokens, then scan
+// forward for the earliest safe budget boundary: a user turn or a complete
+// assistant/tool pair whose tail fits under the cap. Returning the earliest
+// safe boundary keeps the retained tail near its token target; a user anchor
+// near the very end (the triggering pre-send prompt, or a synthetic callback)
+// used to win and collapse the tail to a few dozen tokens.
+const findBudgetCrossing = (
   live: EntryWithMessage[],
   maxTokens: number,
   charsPerToken?: number,
 ): number => {
   let acc = 0;
-  let crossed = -1;
   for (let i = live.length - 1; i >= 0; i--) {
     acc += estimateMessageContentTokens(live[i].message.content, charsPerToken);
-    if (acc >= maxTokens) {
-      crossed = i;
-      break;
-    }
-  }
-  if (crossed < 0) return -1;
-  const start = Math.max(crossed, 1);
-  for (let i = start; i < live.length; i++) {
-    if (live[i].message.role === "user") return i;
-  }
-  for (let i = start; i < live.length; i++) {
-    if (live[i].message.role !== "toolResult") return i;
+    if (acc >= maxTokens) return i;
   }
   return -1;
+};
+
+interface BudgetBoundaryScan {
+  idx: number;
+  isUser: boolean;
+  sawIdlessToolPair: boolean;
+  sawOversizedInFlightPair: boolean;
+}
+
+const scanBudgetBoundary = (
+  live: EntryWithMessage[],
+  start: number,
+  capTokens: number,
+  charsPerToken?: number,
+): BudgetBoundaryScan => {
+  let sawIdlessToolPair = false;
+  let sawOversizedInFlightPair = false;
+  for (let idx = start; idx < live.length; idx++) {
+    const role = live[idx].message.role;
+    if (role === "toolResult") continue;
+    const isUser = role === "user";
+    if (!isUser) {
+      const pairState = inFlightToolPairStateAt(live, idx);
+      if (pairState === "idless") sawIdlessToolPair = true;
+      if (pairState !== "matched") continue;
+    }
+    if (tailTokensFrom(live, idx, charsPerToken) > capTokens) {
+      if (!isUser) sawOversizedInFlightPair = true;
+      continue;
+    }
+    return { idx, isUser, sawIdlessToolPair, sawOversizedInFlightPair };
+  }
+  return { idx: -1, isUser: false, sawIdlessToolPair, sawOversizedInFlightPair };
+};
+
+export const findBudgetCutIndex = (
+  live: EntryWithMessage[],
+  maxTokens: number,
+  charsPerToken?: number,
+  capTokens?: number,
+): number => {
+  const crossed = findBudgetCrossing(live, maxTokens, charsPerToken);
+  if (crossed < 0) return -1;
+  const cap = capTokens ?? maxTokens * OVERSIZED_TAIL_FACTOR;
+  return scanBudgetBoundary(live, Math.max(crossed, 1), cap, charsPerToken).idx;
 };
 
 const tailTokensFrom = (live: EntryWithMessage[], idx: number, charsPerToken?: number): number => {
@@ -933,39 +995,26 @@ export const applyTailBudget = (
   const currentTail = cut.compactAll ? Number.POSITIVE_INFINITY : tailTokensFrom(live, tailStart, opts.charsPerToken);
   if (!cut.compactAll && currentTail <= cap) return cut;
 
-  const firstCandidate = findBudgetCutIndex(live, maxTokens, opts.charsPerToken);
-  if (firstCandidate < 0) return compactAllResult(opts.explicitKeep ? "explicit_keep" : "oversized_tail");
-  const hasUserAnchor = live.slice(firstCandidate).some(({ message }) => message.role === "user");
-  const candidateStart = cut.compactAll ? firstCandidate : Math.max(firstCandidate, tailStart + 1);
-  let sawIdlessToolPair = false;
-  let sawOversizedInFlightPair = false;
-  for (let idx = candidateStart; idx < live.length; idx++) {
-    if (live[idx].message.role === "toolResult") continue;
-    if (hasUserAnchor) {
-      if (live[idx].message.role !== "user") continue;
-    } else {
-      const pairState = inFlightToolPairStateAt(live, idx);
-      if (pairState === "idless") sawIdlessToolPair = true;
-      if (pairState !== "matched") continue;
-    }
-    if (tailTokensFrom(live, idx, opts.charsPerToken) > cap) {
-      if (!hasUserAnchor && inFlightToolPairStateAt(live, idx) === "matched") sawOversizedInFlightPair = true;
-      continue;
-    }
-    if (tailTokensFrom(live, idx, opts.charsPerToken) > cap) continue;
+  const crossed = findBudgetCrossing(live, maxTokens, opts.charsPerToken);
+  if (crossed < 0) return compactAllResult(opts.explicitKeep ? "explicit_keep" : "oversized_tail");
+  const start = Math.max(crossed, 1);
+  const candidateStart = cut.compactAll ? start : Math.max(start, tailStart + 1);
+  const scan = scanBudgetBoundary(live, candidateStart, cap, opts.charsPerToken);
+  if (scan.idx >= 0) {
     const kind: BudgetCutKind = opts.explicitKeep
       ? "explicit_keep"
       : cut.compactAll
-        ? (hasUserAnchor ? "no_anchor" : "no_anchor_inflight")
+        ? (scan.isUser ? "no_anchor" : "no_anchor_inflight")
         : "oversized_tail";
-    return budgetResult(idx, kind);
+    return budgetResult(scan.idx, kind);
   }
+  const hasUserAnchor = live.slice(start).some(({ message }) => message.role === "user");
 
   // If a valid in-flight pair alone exceeds the tail cap, deliberately summarize
   // it rather than retaining an over-budget tail. If IDs are missing, count that
   // uncertainty separately and likewise refuse to guess that the pair is intact.
   const fallbackKind: BudgetCutKind = cut.compactAll && !hasUserAnchor
-    ? sawIdlessToolPair ? "no_anchor_idless" : sawOversizedInFlightPair ? "oversized_tail" : "no_anchor_textonly"
+    ? scan.sawIdlessToolPair ? "no_anchor_idless" : scan.sawOversizedInFlightPair ? "oversized_tail" : "no_anchor_textonly"
     : opts.explicitKeep ? "explicit_keep" : "oversized_tail";
   return compactAllResult(fallbackKind);
 };

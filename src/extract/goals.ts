@@ -1,5 +1,5 @@
 import type { NormalizedBlock } from "../types";
-import { nonEmptyLines, clip } from "../core/content";
+import { clipSentence } from "../core/content";
 import { stripInjectedNotices } from "../core/filter-noise";
 import { collapseSkillLines } from "../core/skill-collapse";
 
@@ -16,7 +16,7 @@ const CONTINUATION_BOILERPLATE_RE = /^(?:please )?continue(?: this repository'?s
 // or meta-prompt boilerplate (command templates like `/issues` that start with "For each issue:"
 // followed by numbered "Read the issue in full..." steps).
 const NON_GOAL_RE =
-  /^\s*[\[│├└─╭╰]|```|^\s*(=[A-Z]+\(|function |const |let |var |import |export |class )|^(https?:|file:|\/[A-Za-z])|\\n|^\s*For each\b|\bin full\b[^\n]*\b(comments|issue|issues|PRs?|linked)\b/;
+  /^\s*[\[│├└─╭╰]|```|^\s*(=[A-Z]+\(|function |const |let |var |import |export |class )|^(https?:|file:|\/[A-Za-z])|\\n|^\s*For each\b|\bin full\b[^\n]*\b(comments|issue|issues|PRs?|linked)\b|^\s*#{1,6}\s/;
 
 // Signals that the rest of the user message is a command template (e.g. /issues),
 // in which case we should stop collecting goals at the signal line.
@@ -32,6 +32,65 @@ const stripLeadingBullet = (line: string): string =>
   line.replace(/^\s*(?:[-*+]|\d+\.)\s+/, "").trim();
 
 const MAX_GOAL_CHARS = 200;
+
+const STRUCTURAL_LINE_RE = /^\s*(?:[-*+]\s+|\d+\.\s+|#{1,6}\s+|```|>\s*|<)/;
+const endsSentence = (line: string): boolean => /[.!?]["'`)\]]*\s*$/.test(line.trimEnd());
+
+const looksLikeWrappedContinuation = (prev: string, next: string): boolean => {
+  const prevTrim = prev.trimEnd();
+  if (prevTrim.length < 50) return false;
+  if (STRUCTURAL_LINE_RE.test(next)) return false;
+  if (endsSentence(prevTrim)) return false;
+  if (/^[a-z`'"([{]/.test(next.trimStart())) return true;
+  return /(?:,|;|:|\b(?:and|or|the|a|an|to|of|in|for|with|by|on|as|that|which|is|are|be|can|will|from))$/.test(prevTrim);
+};
+
+/**
+ * Rejoin hard-wrapped prose before extracting goals. Prompt templates are often
+ * wrapped at ~80 columns; treating every physical line as its own goal filled
+ * the six-line cap with sentence fragments and dropped the rest of the brief.
+ * Short independent lines (common in tests and terse prompts) stay separate.
+ */
+const logicalProseLines = (text: string): string[] => {
+  const out: string[] = [];
+  let current: string | null = null;
+  let prevPhysical = "";
+  const flush = () => {
+    if (current !== null) {
+      out.push(current);
+      current = null;
+    }
+  };
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      prevPhysical = "";
+      continue;
+    }
+    if (STRUCTURAL_LINE_RE.test(line)) {
+      flush();
+      current = line;
+      prevPhysical = line;
+      continue;
+    }
+    if (current !== null && looksLikeWrappedContinuation(prevPhysical, line)) {
+      current = `${current} ${line}`;
+    } else {
+      flush();
+      current = line;
+    }
+    prevPhysical = line;
+  }
+  flush();
+  return out;
+};
+
+const clipGoal = (line: string): string => {
+  if (line.length <= MAX_GOAL_CHARS) return line;
+  const clipped = clipSentence(line, MAX_GOAL_CHARS - 4).trimEnd();
+  return `${clipped} ...`;
+};
 
 const isSubstantiveGoal = (text: string): boolean => {
   const t = text.trim();
@@ -56,14 +115,14 @@ export const extractGoals = (blocks: NormalizedBlock[]): string[] => {
     // (the section keeps only its last 8 lines).
     const text = stripInjectedNotices(b.text);
     if (!text) continue;
-    const rawLines = nonEmptyLines(text);
+    const rawLines = logicalProseLines(text);
     const truncated = truncateAtTemplate(rawLines);
     // A one-line user request can be longer than MAX_GOAL_CHARS (observed:
     // a 448-char original prompt was dropped while the short standing-brief
     // lines below it became the Session Goal). Keep substantive prose and clip
     // it, rather than rejecting the line outright.
     const lines = collapseSkillLines(truncated.filter(isSubstantiveGoal))
-      .map((l) => clip(stripLeadingBullet(l), MAX_GOAL_CHARS))
+      .map((l) => clipGoal(stripLeadingBullet(l)))
       .filter((l) => l.length > 5);
     if (lines.length === 0) continue;
 

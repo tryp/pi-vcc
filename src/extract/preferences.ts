@@ -12,6 +12,31 @@ const PREF_PATTERNS = [
   /\b(?:style|format|language|naming)\s*[:=]\s*\S/i,
 ];
 
+const stripLeadingBullet = (line: string): string =>
+  line.replace(/^\s*(?:[-*+]|\d+\.)\s+/, "").trim();
+
+/**
+ * A hard-wrapped prompt can put the tail of one sentence at the start of the
+ * line containing the preference ("change. Prefer ..."). Drop that lowercase
+ * fragment so the stored preference starts at its own sentence rather than in
+ * the middle of the previous one.
+ */
+const preferenceText = (line: string): string => {
+  const withoutBullet = stripLeadingBullet(line);
+  if (!/^[a-z]/.test(withoutBullet)) return withoutBullet;
+  const matchIndex = PREF_PATTERNS.reduce((min, pattern) => {
+    const match = pattern.exec(withoutBullet);
+    return match && match.index < min ? match.index : min;
+  }, Number.POSITIVE_INFINITY);
+  if (!Number.isFinite(matchIndex)) return withoutBullet;
+  const before = withoutBullet.slice(0, matchIndex);
+  const boundaries = [...before.matchAll(/[.!?]\s+/g)];
+  const last = boundaries.at(-1);
+  if (!last || last.index === undefined) return withoutBullet;
+  const sentence = withoutBullet.slice(last.index + last[0].length).trim();
+  return sentence || withoutBullet;
+};
+
 export const extractPreferences = (blocks: NormalizedBlock[]): string[] => {
   const prefs: string[] = [];
   const seen = new Set<string>();
@@ -27,14 +52,15 @@ export const extractPreferences = (blocks: NormalizedBlock[]): string[] => {
 
     let perBlock = 0;
     for (const line of nonEmptyLines(text)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.length < 5) continue;
-      if (trimmed.length > 200) continue;
+      const raw = line.trim();
+      if (!raw || raw.length < 5) continue;
+      if (!PREF_PATTERNS.some((p) => p.test(raw))) continue;
+      const candidate = preferenceText(raw);
+      if (!candidate || candidate.length < 5 || candidate.length > 200) continue;
       // Reject questions.
-      if (trimmed.endsWith("?") || trimmed.includes("?...")) continue;
-      if (!PREF_PATTERNS.some((p) => p.test(trimmed))) continue;
+      if (candidate.endsWith("?") || candidate.includes("?...")) continue;
 
-      const clipped = clip(trimmed, 200);
+      const clipped = clip(candidate, 200);
       const key = clipped.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);

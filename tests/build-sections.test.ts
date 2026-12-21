@@ -125,6 +125,16 @@ describe("buildSections", () => {
     const r = buildSections({ blocks });
     expect(r.filesAndChanges).toEqual([]);
   });
+  it("drops an error result whose only output is a bare number", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "tool_result", name: "bash", text: "0\n", isError: true },
+      { kind: "tool_result", name: "bash", text: "make: *** Error 2", isError: true },
+    ];
+    const items = buildSections({ blocks }).outstandingContext;
+    expect(items).toContain("[bash] make: *** Error 2");
+    expect(items.some((item) => item === "[bash] 0")).toBe(false);
+  });
+
   it("ignores a non-failure git-log subject and reports the real failed pipeline stage", () => {
     const wrapped = [
       'Effective command: "git log --oneline master -30 -- scripts/land_branch.py | head -30; echo ---; grep -rn \"focused-selection\" doc/research/2026-12-19"',

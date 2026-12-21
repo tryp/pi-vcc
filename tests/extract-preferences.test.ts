@@ -46,4 +46,14 @@ describe("extractPreferences", () => {
     expect(prefs).toHaveLength(1);
     expect(prefs[0]).toContain("please use bun");
   });
+
+  it("strips a bullet and the lowercase fragment before the preference sentence", () => {
+    const blocks: NormalizedBlock[] = [
+      { kind: "user", text: "change. Prefer the step that retires a lane over one that adds a diagnostic;" },
+      { kind: "user", text: "- Address papercuts as they are observed. Prefer building durable tools." },
+    ];
+    const prefs = extractPreferences(blocks);
+    expect(prefs[0]).toBe("Prefer the step that retires a lane over one that adds a diagnostic;");
+    expect(prefs[1]).toBe("Address papercuts as they are observed. Prefer building durable tools.");
+  });
 });

@@ -72,6 +72,10 @@ const extractOutstandingContext = (blocks: NormalizedBlock[]): string[] => {
     if ("text" in b && TRANSIENT_NOTICE_RE.test(b.text || "") && !/completed|resolved|failed/i.test(b.text || "")) continue;
     if (b.kind === "tool_result" && b.isError) {
       const causal = causalFailureLine(b.text || "");
+      // A failed command whose entire output is a number (for example `grep -c`
+      // returning 0 with exit 1) has no causal text; a bare `[bash] 0` item is
+      // noise in Outstanding Context.
+      if (!/[A-Za-z]/.test(causal)) continue;
       const clipped = `[${b.name}] ${causal}`;
       if (!items.includes(clipped)) items.push(clipped);
       continue;

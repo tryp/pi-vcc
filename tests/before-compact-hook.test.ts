@@ -478,6 +478,31 @@ describe("registerBeforeCompactHook: compact-all path", () => {
     expect(whereToLook).toContain("source-0-");
   });
 
+  test("Where To Look rejects prose and source-code lookalikes from Context source ids", () => {
+    setConfig({ debug: false, overrideDefaultCompaction: false });
+    const { pi, invokeBefore } = createMockPi();
+    registerBeforeCompactHook(pi);
+    const entries = [
+      msg("m1", "user", "Please inspect results and report findings."),
+      msg("m2-result", "toolResult", [
+        "[context-sidecar] Large bash output indexed locally",
+        "Source: ctx_mxwreal_1234abcd",
+        "First chunk id: ctx_mxwreal_1234abcd_0001",
+        "function f(target: X, source: OpenAIReasoningDetail,) {}",
+        "Example prose mentions Source: OpenAIReasoningDetail inline",
+        "- Production source: `backends/peec_pfft/shaders/layered_gf.comp`,",
+      ].join("\n")),
+      msg("m3", "user", "continue from there"),
+      msg("m4", "assistant", "done"),
+    ];
+    const result = invokeBefore(makeEvent(entries, PI_VCC_COMPACT_INSTRUCTION, { reason: "manual", willRetry: false }));
+    const summary = result.compaction.summary;
+    const sourceLine = summary.split("\n").find((line: string) => line.startsWith("Context source ids:")) ?? "";
+    expect(sourceLine).toContain("ctx_mxwreal_1234abcd (first chunk ctx_mxwreal_1234abcd_0001)");
+    expect(sourceLine).not.toContain("OpenAIReasoningDetail");
+    expect(sourceLine).not.toContain("layered_gf.comp");
+  });
+
   test("threshold override still compacts and records reason metadata", () => {
     setConfig({ debug: false, overrideDefaultCompaction: true, smartKeepTail: false });
     const { pi, invokeBefore } = createMockPi();
@@ -934,6 +959,50 @@ describe("applyTailBudget: token-budget tail cut (default path)", () => {
     expect(kept[0].message.content.some((part: any) => part.type === "toolCall")).toBe(true);
     expect(kept[1].message.role).toBe("toolResult");
     expect((102_000 + 1_000) / 4).toBeLessThanOrEqual(MAX_SMART_TAIL_TOKENS * OVERSIZED_TAIL_FACTOR);
+  });
+
+  test("a trailing new user prompt does not collapse the tail past an earlier matched pair", () => {
+    const pair = (prefix: string, callId: string) => [
+      {
+        id: `${prefix}-call`,
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: callId, name: "bash", arguments: { command: "x".repeat(40_000) } }],
+        },
+      },
+      {
+        id: `${prefix}-result`,
+        type: "message",
+        message: { role: "toolResult", toolCallId: callId, content: "r".repeat(40_000) },
+      },
+    ];
+    const entries = [
+      msg("u1", "user", "go"),
+      ...pair("p1", "call-1"),
+      ...pair("p2", "call-2"),
+      msg("u2", "user", "What do these findings unlock?"),
+    ];
+    const cut = buildOwnCut(entries, 5);
+    expect(cut.ok).toBe(true);
+    if (!cut.ok) return;
+    expect(cut.compactAll).toBe(true);
+
+    const result = applyTailBudget(entries, cut, { charsPerToken: 4, maxTokens: 25_000 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.compactAll).toBe(false);
+    expect(result.firstKeptEntryId).toBe("p2-call");
+    expect(result.budgetCut).toBe("no_anchor_inflight");
+    expect(result.keptUserTurns).toBe(1);
+    const kept = entries.slice(entries.findIndex((e: any) => e.id === result.firstKeptEntryId));
+    expect(kept.map((e: any) => e.id)).toEqual(["p2-call", "p2-result", "u2"]);
+    const keptTokens = kept.reduce((sum: number, e: any) => {
+      const content = e.message.content;
+      const chars = typeof content === "string" ? content.length : JSON.stringify(content).length;
+      return sum + chars / 4;
+    }, 0);
+    expect(keptTokens).toBeGreaterThan(13);
   });
 
   test("missing tool-call ids refuse an in-flight retention and record the uncertainty", () => {

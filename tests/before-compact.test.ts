@@ -41,6 +41,20 @@ describe("boundary capsule limits", () => {
     expect(rendered).toEndWith("...[OVERFLOW]");
   });
 
+  test("capsule ignores prose slash tokens when selecting the active file", () => {
+    const prior = [{
+      type: "message",
+      message: {
+        role: "assistant",
+        content: "Editing src/main.ts. Then check jobs/subagents? and item /1.` before finishing.",
+      },
+    }];
+    const rendered = boundaryCapsule(prior, []);
+    const activeLine = rendered.split("\n").find((line) => line.includes("Active file/approach at cut:")) ?? "";
+    const activeFile = activeLine.match(/Active file\/approach at cut: ([^;]+);/)?.[1];
+    expect(activeFile).toBe("src/main.ts");
+  });
+
   test("capsule distinguishes tail references and labels uncertain context", () => {
     const prior = [{ type: "message", message: { role: "user", content: "Update src/main.ts using the new parser." } }];
     const tail = [{ type: "message", message: { role: "assistant", content: "Use that approach above." } }];
